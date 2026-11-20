@@ -5,6 +5,8 @@
 //     katalog LOINC + value/interpretation, per batch (cursor refId).
 //   • module=specimen → salin id ServiceRequest terkirim (service_request.id,
 //     UUID) ke specimen.request untuk spesimen ber-refId sama (sekali jalan).
+//   • module=medication + action=build → CALL proc SIMGOS pembangun `medication`
+//     untuk satu jendela tanggal lampau (backfill resep/penyerahan terlewat).
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
@@ -31,6 +33,7 @@ import {
   reconcileMedicationSendFlags,
   reconcileMedicationDispenseAuth,
 } from "@/app/lib/dal/medication-writeback";
+import { buildMedicationForDate } from "@/app/lib/dal/medication-build";
 
 const DEFAULT_BATCH = 1000;
 
@@ -85,12 +88,35 @@ export async function POST(
   // ada (memperbaiki medicationReference basi).
   if (module === "medication") {
     let limit: number | undefined;
+    let action: string | undefined;
+    let date: string | undefined;
     try {
-      const body = (await request.json()) as { limit?: unknown };
+      const body = (await request.json()) as {
+        limit?: unknown;
+        action?: unknown;
+        date?: unknown;
+      };
+      if (typeof body?.action === "string") action = body.action;
+      if (typeof body?.date === "string") date = body.date;
       const l = Number(body?.limit);
       if (Number.isFinite(l) && l > 0) limit = Math.floor(l);
     } catch {
       // tanpa body → batch penuh.
+    }
+    // action="build" → BANGUN baris `medication` yang terlewat untuk SATU jendela
+    // (`date`-1 … `date`) via CALL proc SIMGOS sendiri (orderResepToMedication +
+    // pelayanaResepToMedication). Klien mengulang per jendela dalam rentang.
+    if (action === "build") {
+      if (!date) {
+        return NextResponse.json({ error: "date wajib diisi" }, { status: 400 });
+      }
+      try {
+        const result = await buildMedicationForDate(date);
+        return NextResponse.json(result);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "Gagal membangun Medication";
+        return NextResponse.json({ error: msg }, { status: 400 });
+      }
     }
     try {
       const created = await reconcileMedicationSendFlags(limit);

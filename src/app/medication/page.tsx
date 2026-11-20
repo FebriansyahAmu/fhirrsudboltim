@@ -8,6 +8,8 @@
  * Alur:
  *   1. Panel SIMGOS (read-only, filter tanggal, autofill) — tabel `medication`.
  *   2. Autofill payload dari panel → form (Raw JSON) untuk POST manual.
+ *   3. "Bangun Medication (rentang)" — backfill baris `medication` yang terlewat
+ *      (proc SIMGOS hanya melihat kemarin+hari ini & butuh Encounter terkirim).
  */
 
 "use client";
@@ -166,6 +168,7 @@ export default function MedicationPage() {
           onUsePayload={handleUsePayload}
           enableQueue
           enableMedicationReconcile
+          enableMedicationBuild
           enableJenisMedication
           defaultOpen
         />

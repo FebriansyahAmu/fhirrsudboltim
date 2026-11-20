@@ -278,6 +278,55 @@ function ToolGroupLabel({ label }: { label: string }) {
   );
 }
 
+// ── Bangun Medication: perencanaan jendela tanggal ──
+/** Geser `YYYY-MM-DD` sebanyak `n` hari (aritmetika UTC, bebas zona waktu). */
+function ymdShift(s: string, n: number): string {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+/** Tanggal LOKAL hari ini `YYYY-MM-DD` (konsisten dgn DateRangePicker). */
+function localTodayYmd(): string {
+  const t = new Date();
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(
+    t.getDate(),
+  ).padStart(2, "0")}`;
+}
+/** "2026-11-05" → "5 Nov". */
+function ymdShort(s: string): string {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+  });
+}
+/**
+ * Proc SIMGOS dgn PTANGGAL=D memproses resep tanggal D-1 & D. Rencanakan D dari
+ * ujung rentang mundur tiap 2 hari (tanpa tumpang-tindih) sampai menutup `from`.
+ * Ujung dibatasi H-2 (kemarin & hari ini ditangani event SIMGOS sendiri).
+ */
+function planMedBuildWindows(
+  from: string,
+  to: string,
+): { windows: string[]; cap: string; clipped: boolean } {
+  const cap = ymdShift(localTodayYmd(), -2);
+  const end = to > cap ? cap : to;
+  const windows: string[] = [];
+  for (let d = end; d >= from; d = ymdShift(d, -2)) windows.push(d);
+  return { windows: windows.reverse(), cap, clipped: to > cap };
+}
+
+type MedBuildTotals = {
+  resep: number;
+  penyerahan: number;
+  waiting: number;
+  remaining: number;
+  windows: number;
+  errors: string[];
+  pilot: boolean;
+  clippedTo: string | null;
+  stopped: boolean;
+};
+
 /** Format ISO → "07 Jun 2026, 12.22" (id-ID). Fallback ke string asli. */
 function fmtDateTimeShort(iso: string | null): string {
   if (!iso) return "—";
@@ -339,6 +388,7 @@ export default function ModuleSyncPanel({
   enableEncounterRePut = false,
   enablePutAutofill = false,
   enableTtvIssued = false,
+  enableMedicationBuild = false,
   resolveMode = null,
 }: {
   module: string;
@@ -408,6 +458,14 @@ export default function ModuleSyncPanel({
    * Uji 1 pemeriksaan dulu, lalu batch berulang sampai habis. DB-only.
    */
   enableTtvIssued?: boolean;
+  /**
+   * Medication: tombol "Bangun Medication (rentang)" — panggil proc SIMGOS
+   * pembangun `medication` (resep & penyerahan) untuk TANGGAL LAMPAU dalam
+   * rentang terpilih. Proc bawaan hanya melihat kemarin+hari ini & butuh
+   * Encounter sudah terkirim, jadi resep yang Encounter-nya terkirim terlambat
+   * tak pernah dibuat. Uji 1 jendela (2 hari) dulu → semua. Maks s/d H-2.
+   */
+  enableMedicationBuild?: boolean;
   /**
    * Aktifkan sub-filter Jenis (Resep / Penyerahan) untuk modul `medication`:
    * jenis=1 → MedicationRequest (resep), jenis=2 → MedicationDispense
@@ -635,6 +693,21 @@ export default function ModuleSyncPanel({
     null,
   );
   const [ttvError, setTtvError] = useState<string | null>(null);
+  // Medication: BANGUN baris `medication` terlewat (CALL proc SIMGOS per jendela
+  // 2 hari). Pilot = jendela pertama rentang → lalu semua jendela.
+  const [medBuildRunning, setMedBuildRunning] = useState(false);
+  const [medBuildArmed, setMedBuildArmed] = useState(false);
+  const [medBuildPilotDone, setMedBuildPilotDone] = useState(false);
+  const [medBuildProgress, setMedBuildProgress] = useState<{
+    done: number;
+    total: number;
+    label: string;
+    resep: number;
+    penyerahan: number;
+  } | null>(null);
+  const [medBuildResult, setMedBuildResult] = useState<MedBuildTotals | null>(null);
+  const [medBuildError, setMedBuildError] = useState<string | null>(null);
+  const medBuildStopRef = useRef(false);
 
   // Anotasi (catatan + mark warna) per baris
   const [notesMap, setNotesMap] = useState<Record<string, RowNoteApi>>({});
@@ -777,7 +850,8 @@ export default function ModuleSyncPanel({
     dateReconRunning ||
     diagReconRunning ||
     revertRunning ||
-    ttvRunning;
+    ttvRunning ||
+    medBuildRunning;
 
   // Konfigurasi tombol "Sesuaikan …" (retroaktif, DB-only). Runner generik
   // (POST ke /api/ihs/<module>/reconcile). `body` = payload tambahan (mis.
@@ -2037,6 +2111,113 @@ export default function ModuleSyncPanel({
     [busy, module, load, filter, page, noteFilter, dateFrom, dateTo, keyQuery],
   );
 
+  // Medication: BANGUN baris `medication` terlewat. Satu request = satu jendela
+  // (PTANGGAL=D → resep D-1 & D); server mengulang CALL proc sampai habis/macet.
+  // `partial` (batas waktu server) → request ulang jendela yang sama (maks 5×).
+  // 429 → tunggu lalu ulang. mode "pilot" = jendela pertama saja.
+  const medBuildRun = useCallback(
+    async (mode: "pilot" | "all") => {
+      if (busy) return;
+      const from = dateFrom ?? dateTo;
+      const to = dateTo ?? dateFrom;
+      if (!from || !to) return;
+      const plan = planMedBuildWindows(from, to);
+      const windows = mode === "pilot" ? plan.windows.slice(0, 1) : plan.windows;
+      setMedBuildArmed(false);
+      setMedBuildError(null);
+      setMedBuildResult(null);
+      if (windows.length === 0) {
+        setMedBuildError(
+          `Rentang terlalu baru — maks s/d ${ymdShort(plan.cap)} (kemarin & hari ini otomatis oleh SIMGOS)`,
+        );
+        return;
+      }
+      medBuildStopRef.current = false;
+      setMedBuildRunning(true);
+      const tot: MedBuildTotals = {
+        resep: 0,
+        penyerahan: 0,
+        waiting: 0,
+        remaining: 0,
+        windows: 0,
+        errors: [],
+        pilot: mode === "pilot",
+        clippedTo: plan.clipped ? plan.cap : null,
+        stopped: false,
+      };
+      try {
+        outer: for (let i = 0; i < windows.length; i++) {
+          const d = windows[i];
+          const label = `${ymdShort(ymdShift(d, -1))}–${ymdShort(d)}`;
+          setMedBuildProgress({
+            done: i,
+            total: windows.length,
+            label,
+            resep: tot.resep,
+            penyerahan: tot.penyerahan,
+          });
+          for (let attempt = 0, retries = 0; attempt < 6; ) {
+            if (medBuildStopRef.current) {
+              tot.stopped = true;
+              break outer;
+            }
+            const res = await fetch(`/api/ihs/${module}/reconcile`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "same-origin",
+              body: JSON.stringify({ action: "build", date: d }),
+            });
+            if (res.status === 429 && retries < 5) {
+              retries++;
+              await new Promise((r) => setTimeout(r, 3000 * retries));
+              continue;
+            }
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              tot.errors.push(`${label}: ${json?.error ?? `HTTP ${res.status}`}`);
+              break;
+            }
+            attempt++;
+            tot.resep += Number(json?.resep?.created ?? 0);
+            tot.penyerahan += Number(json?.penyerahan?.created ?? 0);
+            for (const k of ["resep", "penyerahan"] as const) {
+              if (json?.[k]?.error) tot.errors.push(`${label} ${k}: ${json[k].error}`);
+            }
+            setMedBuildProgress({
+              done: i,
+              total: windows.length,
+              label,
+              resep: tot.resep,
+              penyerahan: tot.penyerahan,
+            });
+            // Selesai jendela ini (bukan terpotong batas waktu) → catat sisa.
+            if (!json?.partial || attempt >= 6) {
+              tot.waiting +=
+                Number(json?.resep?.waiting ?? 0) + Number(json?.penyerahan?.waiting ?? 0);
+              tot.remaining +=
+                Number(json?.resep?.remaining ?? 0) +
+                Number(json?.penyerahan?.remaining ?? 0);
+              break;
+            }
+          }
+          tot.windows++;
+        }
+        setMedBuildResult(tot);
+        if (mode === "pilot" && tot.errors.length === 0 && !tot.stopped) {
+          setMedBuildPilotDone(true);
+        }
+      } catch {
+        setMedBuildError("Gagal menghubungi server");
+        setMedBuildResult(tot);
+      } finally {
+        setMedBuildRunning(false);
+        setMedBuildProgress(null);
+        await load(filter, page, noteFilter, dateFrom, dateTo, keyQuery);
+      }
+    },
+    [busy, module, load, filter, page, noteFilter, dateFrom, dateTo, keyQuery],
+  );
+
   // Runner tombol PEMICU HILIR KEDUA (triggerCfg) — sejajar specReconRun, state
   // terpisah, selalu mengirim body { action: "trigger" }.
   const trigRun = useCallback(
@@ -2082,7 +2263,16 @@ export default function ModuleSyncPanel({
     setSpecReconPilotDone(false);
     setTrigArmed(false);
     setTrigPilotDone(false);
+    setMedBuildArmed(false);
   }, [filter, page, noteFilter, dateFrom, dateTo, keyQuery, jenis]);
+
+  // Pilot "Bangun Medication" berlaku untuk rentang saat diuji — ganti rentang
+  // → wajib uji ulang (tak ikut reset saat ganti filter/halaman).
+  useEffect(() => {
+    setMedBuildPilotDone(false);
+    setMedBuildResult(null);
+    setMedBuildError(null);
+  }, [dateFrom, dateTo]);
 
   const eligibleCount = data
     ? data.rows.filter((r) => !r.sent && !r.waitingRef).length
@@ -2308,6 +2498,117 @@ export default function ModuleSyncPanel({
                       {specReconError}
                     </span>
                   )}
+
+                  {/* Medication: BANGUN baris `medication` terlewat untuk rentang
+                      terpilih via proc SIMGOS sendiri (jendela 2 hari, ≤ H-2). */}
+                  {enableMedicationBuild && <ToolGroupLabel label="Bangun Medication" />}
+                  {enableMedicationBuild &&
+                    (medBuildRunning ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700">
+                          <LuRefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          {medBuildProgress
+                            ? `Membangun ${medBuildProgress.label} (${medBuildProgress.done + 1}/${medBuildProgress.total}) · +${fmt(medBuildProgress.resep)} resep, +${fmt(medBuildProgress.penyerahan)} penyerahan`
+                            : "Membangun Medication…"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            medBuildStopRef.current = true;
+                          }}
+                          className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 ring-1 ring-slate-200 transition-colors hover:bg-slate-50"
+                        >
+                          Hentikan
+                        </button>
+                      </div>
+                    ) : medBuildArmed ? (
+                      <div className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-2 py-1 ring-1 ring-indigo-200">
+                        <span className="pl-1 text-[11px] font-semibold text-indigo-800">
+                          Uji 1 jendela (2 hari pertama rentang) dulu?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => medBuildRun("pilot")}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-700"
+                        >
+                          <LuDatabase className="h-3.5 w-3.5" />
+                          Ya, uji dulu
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMedBuildArmed(false)}
+                          className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 transition-colors hover:bg-white"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMedBuildResult(null);
+                          setMedBuildError(null);
+                          setMedBuildPilotDone(false);
+                          setMedBuildArmed(true);
+                        }}
+                        disabled={loading || busy || (!dateFrom && !dateTo)}
+                        title={
+                          !dateFrom && !dateTo
+                            ? "Pilih rentang tanggal dulu (di atas) — tanggal RESEP/PENYERAHAN yang ingin dibangun."
+                            : "Bangun baris Medication (resep & penyerahan) yang TERLEWAT untuk rentang terpilih dengan memanggil procedure SIMGOS sendiri (orderResepToMedication / pelayanaResepToMedication). Procedure bawaan hanya melihat kemarin + hari ini dan butuh Encounter SUDAH terkirim — resep yang Encounter-nya terkirim terlambat tak pernah dibuat. Kirim Encounter dulu. Maks s/d H-2; idempotent; tanpa Satu Sehat."
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <LuDatabase className="h-3.5 w-3.5" />
+                        Bangun Medication (rentang)
+                      </button>
+                    ))}
+                  {enableMedicationBuild && medBuildResult && !medBuildRunning && (
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {medBuildResult.resep + medBuildResult.penyerahan > 0
+                        ? `+${fmt(medBuildResult.resep)} resep, +${fmt(medBuildResult.penyerahan)} penyerahan dibuat`
+                        : "Tidak ada Medication baru yang bisa dibuat"}
+                      {` (${fmt(medBuildResult.windows)} jendela${medBuildResult.pilot ? ", uji" : ""}${medBuildResult.stopped ? ", dihentikan" : ""})`}
+                      {medBuildResult.waiting > 0 && (
+                        <span className="text-orange-600">
+                          {` · ${fmt(medBuildResult.waiting)} menunggu Encounter`}
+                        </span>
+                      )}
+                      {medBuildResult.remaining > 0 && (
+                        <span className="text-amber-600">
+                          {` · ${fmt(medBuildResult.remaining)} tertahan`}
+                        </span>
+                      )}
+                      {medBuildResult.clippedTo && (
+                        <span>{` · dipotong s/d ${ymdShort(medBuildResult.clippedTo)}`}</span>
+                      )}
+                    </span>
+                  )}
+                  {enableMedicationBuild &&
+                    medBuildPilotDone &&
+                    !medBuildRunning &&
+                    !medBuildArmed && (
+                      <button
+                        type="button"
+                        onClick={() => medBuildRun("all")}
+                        disabled={loading || busy}
+                        title="Bangun Medication untuk SEMUA jendela dalam rentang terpilih (jendela yang sudah diuji hanya dihitung ulang)."
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <LuDatabase className="h-3.5 w-3.5" />
+                        Jalankan semua sisanya (rentang)
+                      </button>
+                    )}
+                  {enableMedicationBuild &&
+                    (medBuildError || (medBuildResult?.errors.length ?? 0) > 0) && (
+                      <span
+                        className="text-[11px] font-medium text-red-500"
+                        title={medBuildResult?.errors.join("\n")}
+                      >
+                        {medBuildError ??
+                          `${medBuildResult!.errors.length} galat: ${medBuildResult!.errors[0]}`}
+                      </span>
+                    )}
 
                   {/* Observation TTV: write-back `issued` AKTUAL dari
                       medicalrecord.tanda_vital (MAX jam periksa, jam input) ke

@@ -27,6 +27,10 @@
 //         encounter yg ditandai finished TAPI tanpa Condition terkirim (tak
 //         akan bisa dikirim finished). Tanpa `send`. Menegakkan finished ⟺
 //         ada Condition terkirim.
+//      8. `simgosCallMedicationBuilder` — CALL proc SIMGOS sendiri
+//         `orderResepToMedication` / `pelayanaResepToMedication` (INSERT
+//         `medication`) untuk TANGGAL LAMPAU yang terlewat jendela 2 harinya
+//         (Encounter terkirim terlambat). Statement konstanta per jenis.
 //    Selain fungsi-fungsi itu, INSERT / DELETE / DDL (DROP/ALTER/
 //    TRUNCATE/REPLACE, dll.) TETAP DITOLAK oleh `assertAllowedStatement`
 //    sebagai pertahanan berlapis, dan `multipleStatements:false`
@@ -192,6 +196,62 @@ export async function simgosCallEpisodeOfCare(
   } finally {
     conn.release();
   }
+}
+
+/**
+ * Procedure SIMGOS pembangun baris `medication` (KONSTAN — dipilih lewat key,
+ * bukan input bebas). Keduanya ber-param `PTANGGAL date` dan memproses jendela
+ * `PTANGGAL-1 00:00 … PTANGGAL 23:59` (maks 100 baris per panggilan).
+ */
+const MEDICATION_BUILD_CALL = {
+  resep: "CALL `kemkes-ihs`.`orderResepToMedication`(?)",
+  penyerahan: "CALL `kemkes-ihs`.`pelayanaResepToMedication`(?)",
+} as const;
+
+export type MedicationBuildKind = keyof typeof MEDICATION_BUILD_CALL;
+
+/**
+ * Tulis TERSANKSI ke-8: bangun baris `medication` yang TERLEWAT dengan memanggil
+ * procedure SIMGOS sendiri — `orderResepToMedication` (jenis=1, resep) /
+ * `pelayanaResepToMedication` (jenis=2, penyerahan) — untuk tanggal LAMPAU.
+ *
+ * Kenapa perlu: kedua proc hanya dijalankan event `autoExecuteIhsTransaction`
+ * dengan `DATE(NOW())`, jadi cuma melihat resep KEMARIN & HARI INI, dan hanya
+ * bila Encounter-nya SUDAH terkirim (`encounter.id`). Encounter kini dikirim
+ * dari app ini dengan jeda berhari-hari → saat id terisi, jendela sudah lewat dan
+ * resepnya tak pernah dibuat (tanpa catch-up). Memanggil proc yang SAMA untuk
+ * tanggal lampau = persis yang SIMGOS lakukan seandainya Encounter terkirim tepat
+ * waktu; seluruh kolom tetap dibangun proc + trigger `medication_before_insert`.
+ *
+ * Statement DIKUNCI (konstanta per `kind`, satu param tanggal ter-bind). Proc
+ * idempotent (`m.refId IS NULL` + `IF NOT EXISTS`). Efek samping lain hanya
+ * `sinkronisasi.TANGGAL_TERAKHIR` yang dimajukan bila lebih baru (tanggal lampau
+ * → tak berubah). Kebijakan tanggal (batas H-2 dst.) divalidasi pemanggil.
+ */
+export async function simgosCallMedicationBuilder(
+  kind: MedicationBuildKind,
+  tanggal: string,
+): Promise<void> {
+  const sql = MEDICATION_BUILD_CALL[kind];
+  if (!sql) throw new Error("Jenis pembangun Medication tidak valid");
+  if (!isValidYmd(tanggal)) {
+    throw new Error("Tanggal tidak valid untuk CALL pembangun Medication");
+  }
+  const pool = getPool();
+  const conn = await pool.getConnection();
+  try {
+    await conn.query(sql, [tanggal]);
+  } finally {
+    conn.release();
+  }
+}
+
+/** `YYYY-MM-DD` yang benar-benar ada di kalender (tolak 2026-02-31 dst.). */
+function isValidYmd(s: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.toISOString().slice(0, 10) === s;
 }
 
 /** Pola UUID (id Satu Sehat) — hanya order yang BENAR terkirim yang diproses. */
