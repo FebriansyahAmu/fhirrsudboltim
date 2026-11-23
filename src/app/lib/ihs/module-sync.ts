@@ -833,6 +833,36 @@ const GLOBAL_BOOKKEEPING = new Set([
   "id", // id resource tidak disertakan di body (dipakai di URL untuk PUT/PATCH)
 ]);
 
+/**
+ * Resource FHIR R4 yang `identifier`-nya TUNGGAL (0..1 → object). Di resource
+ * lain `identifier` adalah ARRAY (0..*).
+ */
+const SINGLE_IDENTIFIER_RESOURCES = new Set([
+  "Composition",
+  "QuestionnaireResponse",
+  "Bundle",
+]);
+
+/**
+ * Bungkus `identifier` berbentuk object tunggal menjadi array untuk resource
+ * yang mendefinisikannya 0..*. Trigger SIMGOS `allergy_intolerance_before_insert`
+ * membangun `identifier` dengan JSON_OBJECT (bukan JSON_ARRAY). Satu Sehat dulu
+ * menerimanya (201 s/d 5 Okt 2026), tapi sejak ~6 Nov 2026 parsernya ketat →
+ * 400 "unparseable_resource: expected array" (AllergyIntolerance.identifier).
+ * Read-side, tanpa menulis ke SIMGOS. Composition dkk. dibiarkan object.
+ */
+function normalizeIdentifier(resourceType: string, payload: Record<string, unknown>) {
+  const ident = payload.identifier;
+  if (
+    ident &&
+    typeof ident === "object" &&
+    !Array.isArray(ident) &&
+    !SINGLE_IDENTIFIER_RESOURCES.has(resourceType)
+  ) {
+    payload.identifier = [ident];
+  }
+}
+
 function fmtDateVal(d: Date): string {
   if (
     d.getHours() === 0 &&
@@ -941,6 +971,7 @@ export async function getModulePayload(
       if (cleaned !== undefined) payload[col] = cleaned;
     } else payload[col] = val;
   }
+  normalizeIdentifier(spec.resourceType, payload);
 
   const nopen = row.nopen == null ? null : String(row.nopen);
   return { resourceType: spec.resourceType, payload, nopen };
