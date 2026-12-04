@@ -10,20 +10,27 @@ import type { FailureCause } from "./types";
 interface AttentionCardProps {
   failures: FailureCause[];
   failureTotal: number;
+  title?: string;
+  description?: string;
 }
 
 /**
  * Penyebab gagal teratas pada periode: pesan OperationOutcome dikelompokkan,
  * dengan jumlah & porsinya. Tiap baris membuka modul resource-nya.
  */
-export function AttentionCard({ failures, failureTotal }: AttentionCardProps) {
+export function AttentionCard({
+  failures,
+  failureTotal,
+  title = "Perlu perhatian",
+  description = "Penyebab gagal terbanyak dari Satu Sehat",
+}: AttentionCardProps) {
   return (
     <Card className="gap-3">
       <CardHeader>
         <CardTitle>
-          <h2>Perlu perhatian</h2>
+          <h2>{title}</h2>
         </CardTitle>
-        <CardDescription>Penyebab gagal terbanyak dari Satu Sehat</CardDescription>
+        <CardDescription>{description}</CardDescription>
         {failureTotal > 0 && (
           <CardAction>
             <Badge variant="outline" className="border-current/20 bg-danger-muted text-destructive tabular-nums">

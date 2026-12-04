@@ -8,25 +8,14 @@ import {
   ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
-  type ChartConfig,
 } from "@/components/ui/chart";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { STATUS_CHART_CONFIG } from "./chart-config";
 import { formatCompact, formatNumber } from "./format";
 import type { SeriesPoint } from "./types";
 
-// Warna status (dicek dengan validator palet: ΔE CVD 8,4 terang, lolos gelap).
-// Identitas tidak hanya warna: legenda, urutan tumpukan tetap, tooltip, tabel.
-const config = {
-  success: {
-    label: "Berhasil",
-    theme: { light: "var(--success)", dark: "oklch(59.6% 0.145 163.225)" },
-  },
-  error: {
-    label: "Gagal",
-    theme: { light: "var(--destructive)", dark: "oklch(63.7% 0.237 25.331)" },
-  },
-} satisfies ChartConfig;
+const config = STATUS_CHART_CONFIG;
 
 const GAP = 2; // celah permukaan antarsegmen (px)
 const RADIUS = 4; // ujung data membulat, dasar persegi

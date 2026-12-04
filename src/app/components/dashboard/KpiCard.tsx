@@ -51,7 +51,8 @@ export function KpiCard({
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="font-heading text-2xl/8 font-semibold tracking-tight tabular-nums">
+        {/* Angka besar berdiri sendiri: digit proporsional (tabular hanya untuk kolom). */}
+        <span className="font-heading text-2xl/8 font-semibold tracking-tight">
           {value}
         </span>
         {badge}
