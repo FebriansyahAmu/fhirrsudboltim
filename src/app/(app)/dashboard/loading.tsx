@@ -1,14 +1,13 @@
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
-/** Kerangka dashboard selama statistik & log dimuat dari database. */
+/**
+ * Kerangka saat dashboard pertama kali dibuka. Pergantian periode tidak
+ * memakai ini: konten lama tetap tampil (diredupkan) sampai data baru siap.
+ */
 export default function DashboardLoading() {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="@container/dash flex flex-col gap-8"
-    >
+    <div role="status" aria-live="polite" className="@container/dash flex flex-col gap-5">
       <span className="sr-only">Memuat dashboard…</span>
 
       <div aria-hidden className="flex items-start gap-3">
@@ -19,36 +18,44 @@ export default function DashboardLoading() {
         </div>
       </div>
 
-      <div aria-hidden className="grid gap-3 @xl/dash:grid-cols-2 @4xl/dash:grid-cols-4">
+      <div aria-hidden className="flex items-center justify-between gap-4">
+        <Skeleton className="h-7 w-56 rounded-lg" />
+        <Skeleton className="size-7 rounded-lg" />
+      </div>
+
+      <div aria-hidden className="grid gap-3 @xl/dash:grid-cols-2 @5xl/dash:grid-cols-4">
         {Array.from({ length: 4 }, (_, i) => (
           <Card key={i} size="sm" className="gap-3 px-4">
             <div className="flex items-center justify-between">
               <Skeleton className="h-4 w-24" />
               <Skeleton className="size-7 rounded-md" />
             </div>
-            <Skeleton className="h-7 w-20" />
-            <Skeleton className="h-3 w-32" />
+            <Skeleton className="h-7 w-28" />
+            <Skeleton className="h-8 w-full" />
+            <Skeleton className="h-3 w-36" />
           </Card>
         ))}
       </div>
 
-      <Card aria-hidden className="gap-0 pb-0">
-        <div className="space-y-2 border-b px-4 pb-4">
+      <div aria-hidden className="grid gap-6 @5xl/dash:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
+        <Card className="gap-4 px-4">
+          <Skeleton className="h-5 w-32" />
+          <Skeleton className="h-64 w-full" />
+        </Card>
+        <Card className="gap-3 px-4">
           <Skeleton className="h-5 w-36" />
-          <Skeleton className="h-4 w-60 max-w-full" />
-        </div>
-        {Array.from({ length: 6 }, (_, i) => (
-          <div key={i} className="flex items-center gap-4 border-b px-4 py-3 last:border-0">
-            <Skeleton className="h-4 w-36" />
-            <Skeleton className="ml-auto h-5 w-12 rounded-full" />
-            <Skeleton className="hidden h-4 w-16 sm:block" />
-          </div>
-        ))}
-      </Card>
+          {Array.from({ length: 4 }, (_, i) => (
+            <Skeleton key={i} className="h-12 w-full" />
+          ))}
+        </Card>
+      </div>
 
-      <div aria-hidden className="grid gap-3 @xl/dash:grid-cols-2 @4xl/dash:grid-cols-3">
-        {Array.from({ length: 6 }, (_, i) => (
-          <Skeleton key={i} className="h-24 rounded-xl" />
+      <div aria-hidden className="grid gap-6 @3xl/dash:grid-cols-2 @6xl/dash:grid-cols-3">
+        {Array.from({ length: 3 }, (_, i) => (
+          <Card key={i} className="gap-3 px-4">
+            <Skeleton className="h-5 w-32" />
+            <Skeleton className="h-40 w-full" />
+          </Card>
         ))}
       </div>
     </div>
