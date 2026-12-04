@@ -224,6 +224,37 @@ function keyDateConds(
   return out;
 }
 
+/**
+ * Kondisi "key baris termasuk daftar `keys`" (format `rowKey`). PK tunggal →
+ * `keyCol` IN (?…); PK komposit → (`keyCol`, `keyCols`…) IN ((?, ?…)…), sama
+ * dengan pencocokan tuple di getNotedSyncRows. Key komposit yang jumlah
+ * bagiannya tak cocok dengan PK dibuang (tak mungkin cocok baris mana pun).
+ * Return null bila tak ada key yang terpakai.
+ */
+function keyInCond(
+  spec: IhsModuleSpec,
+  keys: string[],
+  alias = "",
+): { sql: string; params: unknown[] } | null {
+  const q = (c: string) =>
+    alias ? `\`${ident(alias)}\`.\`${ident(c)}\`` : `\`${ident(c)}\``;
+  const cols = [spec.keyCol, ...(spec.keyCols ?? [])].map(q);
+  if (cols.length === 1) {
+    if (keys.length === 0) return null;
+    return {
+      sql: `${cols[0]} IN (${keys.map(() => "?").join(", ")})`,
+      params: keys,
+    };
+  }
+  const tuples = keys.map(splitKey).filter((p) => p.length === cols.length);
+  if (tuples.length === 0) return null;
+  const ph = `(${cols.map(() => "?").join(", ")})`;
+  return {
+    sql: `(${cols.join(", ")}) IN (${tuples.map(() => ph).join(", ")})`,
+    params: tuples.flat(),
+  };
+}
+
 /** Bangun WHERE (filter status kirim + range tanggal + cari key) beserta paramnya. */
 function buildWhere(
   spec: IhsModuleSpec,
@@ -231,6 +262,7 @@ function buildWhere(
   range?: DateRange,
   keyQuery?: string,
   jenisFilter?: JenisFilter,
+  hideKeys?: string[],
 ): { sql: string; params: unknown[] } {
   const conds: string[] = [];
   const params: unknown[] = [];
@@ -276,17 +308,32 @@ function buildWhere(
     params.push(`${keyQuery}%`);
   }
 
+  // Sembunyikan baris bercatatan (noted=exclude) — paling akhir agar urutan
+  // param tetap sejajar dengan urutan kondisi.
+  const hide = hideKeys?.length ? keyInCond(spec, hideKeys) : null;
+  if (hide) {
+    conds.push(`NOT (${hide.sql})`);
+    params.push(...hide.params);
+  }
+
   return { sql: conds.length ? `WHERE ${conds.join(" AND ")}` : "", params };
 }
 
 // ── Queries ────────────────────────────────────────────────
 
+/**
+ * Ringkasan hitungan modul (di-scope range/pencarian/jenis). Bila `hideKeys`
+ * diisi (noted=exclude), baris dengan key itu dipisah dalam SATU kueri
+ * (GROUP BY flag): `summary` = baris yang tampil, `hidden` = baris bercatatan
+ * yang disembunyikan (untuk info "N disembunyikan" & "dilewati" Auto Kirim).
+ */
 export async function getModuleSyncSummary(
   spec: IhsModuleSpec,
   range?: DateRange,
   keyQuery?: string,
   jenisFilter?: JenisFilter,
-): Promise<SyncSummary> {
+  hideKeys?: string[],
+): Promise<{ summary: SyncSummary; hidden: SyncSummary | null }> {
   const table = ident(spec.table);
   const readySql = spec.readyFlag
     ? `SUM(id IS NULL AND \`${ident(spec.readyFlag)}\` = 1)`
@@ -304,19 +351,26 @@ export async function getModuleSyncSummary(
 
   // Summary di-scope oleh range tanggal, pencarian key, & sub-filter jenis.
   const { sql, params } = buildWhere(spec, "semua", range, keyQuery, jenisFilter);
+  const hide = hideKeys?.length ? keyInCond(spec, hideKeys) : null;
 
   const rows = await simgosQuery<Record<string, unknown>>(
     `SELECT
+       ${hide ? `(${hide.sql}) AS _hidden,` : ""}
        COUNT(*)            AS total,
        SUM(id IS NOT NULL) AS terkirim,
        SUM(id IS NULL)     AS belum,
        ${readySql}         AS siap,
        ${menungguSql}      AS menunggu
      FROM \`${SCHEMA}\`.\`${table}\`
-     ${sql}`,
-    params,
+     ${sql}
+     ${hide ? "GROUP BY _hidden" : ""}`,
+    hide ? [...hide.params, ...params] : params,
   );
-  const r = rows[0] ?? {};
+  // Tanpa hide: satu baris agregat. Dengan hide: 0–2 baris (flag 0 / 1).
+  const r = hide
+    ? (rows.find((x) => toNum(x._hidden) !== 1) ?? {})
+    : (rows[0] ?? {});
+  const h = hide ? (rows.find((x) => toNum(x._hidden) === 1) ?? {}) : null;
 
   // Koreksi "menunggu" untuk Encounter: sebagian baris tampak menunggu Patient
   // (subject.reference kosong) padahal pasiennya KINI sudah punya IHS id —
@@ -324,7 +378,12 @@ export async function getModuleSyncSummary(
   let menunggu = toNum(r.menunggu);
   if (spec.module === "encounter" && menunggu > 0) {
     try {
-      const resolvable = await countEncounterResolvableWaiting(spec, range, keyQuery);
+      const resolvable = await countEncounterResolvableWaiting(
+        spec,
+        range,
+        keyQuery,
+        hideKeys,
+      );
       menunggu = Math.max(0, menunggu - resolvable);
     } catch (e) {
       // Degradasi aman: bila koreksi gagal, pertahankan angka mentah.
@@ -336,11 +395,24 @@ export async function getModuleSyncSummary(
   }
 
   return {
-    total: toNum(r.total),
-    terkirim: toNum(r.terkirim),
-    belum: toNum(r.belum),
-    siap: toNum(r.siap),
-    menunggu,
+    summary: {
+      total: toNum(r.total),
+      terkirim: toNum(r.terkirim),
+      belum: toNum(r.belum),
+      siap: toNum(r.siap),
+      menunggu,
+    },
+    // Bagian tersembunyi: angka mentah (tanpa koreksi Encounter) — cukup untuk
+    // info "disembunyikan" / "dilewati".
+    hidden: h
+      ? {
+          total: toNum(h.total),
+          terkirim: toNum(h.terkirim),
+          belum: toNum(h.belum),
+          siap: toNum(h.siap),
+          menunggu: toNum(h.menunggu),
+        }
+      : null,
   };
 }
 
@@ -349,12 +421,13 @@ export async function getModuleSyncSummary(
  * subject.reference kosong) tapi pasiennya SUDAH punya IHS id — jadi
  * subject-nya bisa di-resolusi live (lihat encounter-subject.ts). Dipakai
  * untuk mengoreksi angka `menunggu` pada summary. Read-only, di-scope oleh
- * range tanggal & pencarian key yang sama.
+ * range tanggal, pencarian key, & baris tersembunyi (hideKeys) yang sama.
  */
 async function countEncounterResolvableWaiting(
   spec: IhsModuleSpec,
   range?: DateRange,
   keyQuery?: string,
+  hideKeys?: string[],
 ): Promise<number> {
   const conds: string[] = [
     "e.id IS NULL",
@@ -371,6 +444,12 @@ async function countEncounterResolvableWaiting(
   if (keyQuery) {
     conds.push("e.`refId` LIKE ?");
     params.push(`${keyQuery}%`);
+  }
+
+  const hide = hideKeys?.length ? keyInCond(spec, hideKeys, "e") : null;
+  if (hide) {
+    conds.push(`NOT (${hide.sql})`);
+    params.push(...hide.params);
   }
 
   const rows = await simgosQuery<{ n: number }>(
@@ -701,6 +780,7 @@ export async function getModuleSyncRows(
   range?: DateRange,
   keyQuery?: string,
   jenisFilter?: JenisFilter,
+  hideKeys?: string[],
 ): Promise<SyncRow[]> {
   const table = ident(spec.table);
   const orderCol = ident(spec.orderCol);
@@ -708,7 +788,14 @@ export async function getModuleSyncRows(
   const size = Math.min(Math.max(1, Math.trunc(pageSize)), 100);
   const offset = (Math.max(1, Math.trunc(page)) - 1) * size;
 
-  const { sql, params } = buildWhere(spec, filter, range, keyQuery, jenisFilter);
+  const { sql, params } = buildWhere(
+    spec,
+    filter,
+    range,
+    keyQuery,
+    jenisFilter,
+    hideKeys,
+  );
 
   const raw = await simgosQuery<Record<string, unknown>>(
     `SELECT ${buildSelect(spec)}

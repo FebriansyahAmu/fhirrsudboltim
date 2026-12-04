@@ -8,7 +8,7 @@ import { handleEncounterGetResult } from "@/app/lib/dal/encounter-writeback";
 import { maybeLabObservationWriteBack } from "@/app/lib/dal/lab-writeback";
 import { getSession } from "@/app/lib/session";
 import { isValidUUID } from "@/app/lib/utils/security";
-import { checkRateLimit, RATE_LIMITS } from "@/app/lib/rate-limit";
+import { checkRateLimit, RATE_LIMITS, SYNC_LIMIT_PREFIX } from "@/app/lib/rate-limit";
 import {
   ALLOWED_RESOURCES,
   validateFhirPayload,
@@ -79,7 +79,8 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
 // PUT /api/fhir/[resource]/[id] — update penuh
 // ─────────────────────────────────────────────
 export async function PUT(request: NextRequest, { params }: RouteContext) {
-  const limited = checkRateLimit(request, RATE_LIMITS.api, "fhir");
+  // Re-PUT massal (LAB / Encounter finished) berbagi kuota tulis dengan POST.
+  const limited = checkRateLimit(request, RATE_LIMITS.sync, SYNC_LIMIT_PREFIX.write);
   if (limited) return limited;
 
   const session = await getSession();
