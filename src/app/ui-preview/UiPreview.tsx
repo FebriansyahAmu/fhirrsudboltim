@@ -331,7 +331,7 @@ export default function UiPreview() {
 
       <Section title="Tabel" description="Region bergulir yang bisa difokus keyboard.">
         <Card className="py-0">
-          <div role="region" aria-label="Contoh tabel sinkronisasi" tabIndex={0} className="rounded-xl focus-visible:ring-3 focus-visible:ring-ring/80">
+          <div role="region" aria-label="Contoh tabel sinkronisasi" tabIndex={0} className="rounded-xl focus-visible:ring-2 focus-visible:ring-ring/80">
             <Table>
               <TableHeader>
                 <TableRow>

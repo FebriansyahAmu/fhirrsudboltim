@@ -19,7 +19,7 @@ export default function LoginHeader() {
       </div>
 
       <h1 className="text-2xl/8 font-semibold tracking-tight">Masuk ke sistem</h1>
-      <p className="mt-1.5 text-sm text-muted-foreground">
+      <p className="mt-1.5 text-sm text-pretty text-muted-foreground">
         Gunakan akun operator untuk mengakses dashboard integrasi.
       </p>
     </div>

@@ -48,6 +48,8 @@
   --danger-muted: oklch(97.1% 0.013 17.38); /* red-50, pasangan --destructive */
   --info: oklch(50% 0.134 242.749); /* sky-700 */
   --info-muted: oklch(97.7% 0.013 236.62);
+  /* Tanda isian otomatis browser (dekat biru bawaan Chrome) untuk InputGroup. */
+  --autofill: oklch(95.1% 0.026 236.824); /* sky-100 */
   --running: oklch(49.1% 0.27 292.581); /* violet-700 */
   --running-muted: oklch(96.9% 0.016 293.756);
 
@@ -105,6 +107,7 @@
   --danger-muted: oklch(25.8% 0.092 26.042);
   --info: oklch(82.8% 0.111 230.318);
   --info-muted: oklch(29.3% 0.066 243.157);
+  --autofill: oklch(29.3% 0.066 243.157); /* sky-900 */
   --running: oklch(81.1% 0.111 293.571);
   --running-muted: oklch(28.3% 0.141 291.089);
 
@@ -162,6 +165,7 @@
   --color-danger-muted: var(--danger-muted);
   --color-info: var(--info);
   --color-info-muted: var(--info-muted);
+  --color-autofill: var(--autofill);
   --color-running: var(--running);
   --color-running-muted: var(--running-muted);
 
