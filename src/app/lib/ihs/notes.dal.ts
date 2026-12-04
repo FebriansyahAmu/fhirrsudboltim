@@ -196,6 +196,19 @@ export async function listNotedKeys(
 }
 
 /**
+ * SEMUA key bercatatan (warna apa pun) untuk satu modul. Dipakai `noted=exclude`
+ * di API daftar: Auto Kirim / Kirim Antrian tidak menyentuh baris bercatatan,
+ * termasuk catatan kuning otomatis dari kiriman gagal sebelumnya.
+ */
+export async function listAllNotedKeys(module: string): Promise<string[]> {
+  const rows = await prisma.ihs_row_notes.findMany({
+    where: { module },
+    select: { ref_key: true },
+  });
+  return rows.map((r) => r.ref_key);
+}
+
+/**
  * Identifier (NIK) yang PERNAH kita POST untuk suatu resource — dari delivery_logs.
  * Dipakai menandai baris "sudah dikirim tapi tetap tanpa id Satu Sehat".
  */

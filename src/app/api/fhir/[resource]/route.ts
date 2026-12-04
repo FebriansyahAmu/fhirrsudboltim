@@ -37,7 +37,7 @@ import {
   maybeWriteBackMedicationRefs,
 } from "@/app/lib/dal/medication-writeback";
 import { getSession } from "@/app/lib/session";
-import { checkRateLimit, RATE_LIMITS } from "@/app/lib/rate-limit";
+import { checkRateLimit, RATE_LIMITS, SYNC_LIMIT_PREFIX } from "@/app/lib/rate-limit";
 import {
   ALLOWED_RESOURCES,
   validateFhirPayload,
@@ -50,7 +50,8 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ resource: string }> },
 ) {
-  const limited = checkRateLimit(request, RATE_LIMITS.api, "fhir");
+  // Search juga dipakai Auto Kirim mode resolusi (Practitioner by NIK).
+  const limited = checkRateLimit(request, RATE_LIMITS.sync, SYNC_LIMIT_PREFIX.search);
   if (limited) return limited;
 
   const session = await getSession();
@@ -146,7 +147,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ resource: string }> },
 ) {
-  const limited = checkRateLimit(request, RATE_LIMITS.api, "fhir");
+  const limited = checkRateLimit(request, RATE_LIMITS.sync, SYNC_LIMIT_PREFIX.write);
   if (limited) return limited;
 
   const session = await getSession();

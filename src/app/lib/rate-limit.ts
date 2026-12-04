@@ -80,4 +80,20 @@ export const RATE_LIMITS = {
   login: { maxRequests: 5, windowMs: 15 * 60 * 1000 } as RateLimitConfig,
   api: { maxRequests: 60, windowMs: 60 * 1000 } as RateLimitConfig,
   tools: { maxRequests: 20, windowMs: 60 * 1000 } as RateLimitConfig,
+  /**
+   * Jalur kirim berurutan (Auto Kirim, Kirim Antrian, re-PUT): daftar modul,
+   * rakit payload, POST/PUT/search FHIR. Klien mengirim batch 100 entri lalu
+   * jeda 50 dtk (SYNC_BATCH di ModuleSyncPanel) → 120/menit per jalur memberi
+   * ruang satu batch penuh tanpa 429. Tiap jalur memakai prefix sendiri agar
+   * tidak saling menghabiskan kuota (dan tidak memakan kuota endpoint "ihs").
+   */
+  sync: { maxRequests: 120, windowMs: 60 * 1000 } as RateLimitConfig,
+} as const;
+
+/** Prefix kuota per jalur sinkron (dipakai bersama RATE_LIMITS.sync). */
+export const SYNC_LIMIT_PREFIX = {
+  list: "ihs-list", // GET /api/ihs/[module]
+  payload: "ihs-payload", // GET /api/ihs/[module]/[key]
+  write: "fhir-write", // POST /api/fhir/[resource], PUT /api/fhir/[resource]/[id]
+  search: "fhir-search", // GET /api/fhir/[resource] (resolve Practitioner by NIK)
 } as const;

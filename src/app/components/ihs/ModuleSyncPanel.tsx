@@ -34,6 +34,36 @@ import {
 
 type SyncFilter = "semua" | "terkirim" | "belum" | "siap";
 
+/**
+ * Batch kirim berurutan (Auto Kirim, re-PUT LAB, re-PUT Encounter): jeda
+ * `pauseSecs` detik setiap `size` entri. Selaras RATE_LIMITS.sync di server
+ * (120/menit per jalur) → satu batch penuh muat tanpa 429.
+ */
+const SYNC_BATCH = { size: 100, pauseSecs: 50 } as const;
+
+interface SummaryCounts {
+  total: number;
+  terkirim: number;
+  belum: number;
+  siap: number;
+  menunggu: number;
+}
+
+/** Jumlah baris BELUM terkirim yang ikut filter aktif (untuk "dilewati"). */
+function unsentForFilter(c: SummaryCounts | null | undefined, f: SyncFilter): number {
+  if (!c || f === "terkirim") return 0;
+  return f === "siap" ? c.siap : c.belum;
+}
+
+/** Jumlah baris untuk filter aktif (cermin countForFilter di server). */
+function countForFilter(c: SummaryCounts | null | undefined, f: SyncFilter): number {
+  if (!c) return 0;
+  if (f === "terkirim") return c.terkirim;
+  if (f === "belum") return c.belum;
+  if (f === "siap") return c.siap;
+  return c.total;
+}
+
 // Label ramah untuk field yang dilengkapi otomatis server-side (enriched).
 const ENRICHED_LABEL: Record<string, string> = {
   subject: "Pasien (subject)",
@@ -81,13 +111,7 @@ interface SyncResponse {
   keyLabel: string;
   searchLabel?: string;
   columns: { label: string; type: string }[];
-  summary: {
-    total: number;
-    terkirim: number;
-    belum: number;
-    siap: number;
-    menunggu: number;
-  };
+  summary: SummaryCounts;
   filter: SyncFilter;
   page: number;
   totalRows: number;
@@ -100,6 +124,10 @@ interface SyncResponse {
   notes?: Record<string, RowNoteApi>;
   noteCounts?: NoteCounts;
   noteFilter?: string;
+  /** Server menyembunyikan baris bercatatan (noted=exclude). */
+  hideNoted?: boolean;
+  /** Hitungan baris bercatatan yang disembunyikan; null bila tidak. */
+  notedHidden?: SummaryCounts | null;
   supportsDate?: boolean;
   dateFrom?: string | null;
   dateTo?: string | null;
@@ -609,7 +637,12 @@ export default function ModuleSyncPanel({
   const [autoWaitReason, setAutoWaitReason] = useState<"limit" | "batch" | null>(
     null,
   );
-  const [autoSummary, setAutoSummary] = useState<{ ok: number; fail: number } | null>(
+  const [autoSummary, setAutoSummary] = useState<{
+    ok: number;
+    fail: number;
+    /** Baris bercatatan yang dilewati (tak pernah di-POST). */
+    skipped: number;
+  } | null>(
     null,
   );
   const autoStopRef = useRef(false);
@@ -711,6 +744,9 @@ export default function ModuleSyncPanel({
 
   // Anotasi (catatan + mark warna) per baris
   const [notesMap, setNotesMap] = useState<Record<string, RowNoteApi>>({});
+  // Sembunyikan baris bercatatan dari tabel (noted=exclude). Auto Kirim SELALU
+  // melewati baris bercatatan, terlepas dari sakelar ini.
+  const [hideNoted, setHideNoted] = useState(false);
   const [noteKey, setNoteKey] = useState<string | null>(null);
   const [noteMark, setNoteMark] = useState<string>("");
   const [noteText, setNoteText] = useState<string>("");
@@ -736,8 +772,9 @@ export default function ModuleSyncPanel({
           (df ? `&from=${df}` : "") + (dt ? `&to=${dt}` : "");
         const keyQs = kq ? `&key=${encodeURIComponent(kq)}` : "";
         const jenisQs = jenis ? `&jenis=${jenis}` : "";
+        const notedQs = hideNoted ? "&noted=exclude" : "";
         const res = await fetch(
-          `/api/ihs/${module}?filter=${f}&page=${p}${noteQs}${dateQs}${keyQs}${jenisQs}`,
+          `/api/ihs/${module}?filter=${f}&page=${p}${noteQs}${dateQs}${keyQs}${jenisQs}${notedQs}`,
           { credentials: "same-origin", signal },
         );
         const json = await res.json();
@@ -751,7 +788,7 @@ export default function ModuleSyncPanel({
         setLoading(false);
       }
     },
-    [module, jenis],
+    [module, jenis, hideNoted],
   );
 
   useEffect(() => {
@@ -946,6 +983,14 @@ export default function ModuleSyncPanel({
   const changeNoteFilter = (nf: string) => {
     if (busy) return;
     setNoteFilter((cur) => (cur === nf ? "" : nf));
+    setHideNoted(false); // filter catatan & sembunyikan bercatatan saling meniadakan
+    setPage(1);
+  };
+
+  const changeHideNoted = (v: boolean) => {
+    if (busy) return;
+    setHideNoted(v);
+    if (v) setNoteFilter("");
     setPage(1);
   };
 
@@ -1116,9 +1161,12 @@ export default function ModuleSyncPanel({
 
   const runQueue = useCallback(async () => {
     if (!data || queueRunning) return;
-    // Eligible = baris halaman ini yang belum terkirim & TIDAK menunggu
-    // referensi (mis. "Menunggu Patient" dilewati). Data problematik diabaikan.
-    const eligible = data.rows.filter((r) => !r.sent && !r.waitingRef);
+    // Eligible = baris halaman ini yang belum terkirim, TIDAK menunggu
+    // referensi (mis. "Menunggu Patient"), dan TIDAK bercatatan (catatan warna
+    // apa pun, termasuk kuning otomatis dari kiriman gagal sebelumnya).
+    const eligible = data.rows.filter(
+      (r) => !r.sent && !r.waitingRef && !notesMap[r.key],
+    );
     if (eligible.length === 0) return;
 
     queueStopRef.current = false;
@@ -1199,7 +1247,7 @@ export default function ModuleSyncPanel({
     // Muat ulang status otoritatif (terkirim → Terkirim, gagal → catatan kuning).
     await load(filter, page, noteFilter, dateFrom, dateTo, keyQuery);
     setQueueResults({});
-  }, [data, queueRunning, module, load, filter, page, noteFilter, dateFrom, dateTo, enablePerformerDefault, performerDefault, resolveMode]);
+  }, [data, notesMap, queueRunning, module, load, filter, page, noteFilter, dateFrom, dateTo, enablePerformerDefault, performerDefault, resolveMode]);
 
   // ── Auto-kirim (kontinu lintas halaman, sadar rate limit) ──
   const stopAuto = useCallback(() => {
@@ -1325,27 +1373,30 @@ export default function ModuleSyncPanel({
 
     let ok = 0,
       fail = 0,
-      processed = 0, // total entri terkirim (ok+gagal) untuk jeda tiap 100
+      processed = 0, // total entri terkirim (ok+gagal) untuk jeda per batch
       p = 1,
       guard = 0;
+    // Baris bercatatan yang dilewati — diambil dari respons pertama (server
+    // menyembunyikannya lewat noted=exclude, jadi tak pernah masuk antrian).
+    let skipped: number | null = null;
     const MAX_LOOPS = 10000; // pengaman anti-loop tak berujung
-    const BATCH_PAUSE_EVERY = 100; // jeda 1 menit tiap 100 entri
-    const BATCH_PAUSE_SECS = 60;
-    // Baris yang GAGAL (respons ≠ 2xx / error) TIDAK di-write-back → tetap
-    // `!sent`, jadi akan muncul lagi saat muat ulang. Catat & LEWATI agar tidak
-    // dikirim berulang tanpa henti (skip on fail). Reset tiap run baru.
+    // Kiriman GAGAL biasanya menulis catatan kuning otomatis → baris itu ikut
+    // tersembunyi (noted=exclude) di muat ulang berikutnya. Gagal SEBELUM POST
+    // (mis. payload error) tidak bercatatan → tetap dilewati lewat set ini agar
+    // tidak dikirim berulang dalam run yang sama. Reset tiap run baru.
     const failedKeys = new Set<string>();
 
     try {
       while (!autoStopRef.current && guard++ < MAX_LOOPS) {
-        // Ambil satu halaman (GET juga kena rate limit → backoff).
-        const noteQs = nf ? `&note=${nf}` : "";
+        // Ambil satu halaman (GET juga kena rate limit → backoff). SELALU
+        // noted=exclude: baris bercatatan tak pernah di-POST otomatis. Filter
+        // catatan (nf) sengaja tidak dipakai — tombol nonaktif saat aktif.
         const dateQs = (df ? `&from=${df}` : "") + (dt ? `&to=${dt}` : "");
         const keyQs = kq ? `&key=${encodeURIComponent(kq)}` : "";
         let resp: SyncResponse;
         try {
           const res = await fetch(
-            `/api/ihs/${module}?filter=${f}&page=${p}${noteQs}${dateQs}${keyQs}`,
+            `/api/ihs/${module}?filter=${f}&page=${p}${dateQs}${keyQs}&noted=exclude`,
             { credentials: "same-origin" },
           );
           if (res.status === 429) {
@@ -1359,6 +1410,7 @@ export default function ModuleSyncPanel({
           break;
         }
 
+        if (skipped === null) skipped = unsentForFilter(resp.notedHidden, f);
         setData(resp);
         setNotesMap(resp.notes ?? {});
         const eligible = resp.rows.filter(
@@ -1386,9 +1438,9 @@ export default function ModuleSyncPanel({
             }
             setAutoStats({ ok, fail });
             processed++;
-            // Jeda 1 menit tiap 100 entri terkirim (ramah beban server).
-            if (processed % BATCH_PAUSE_EVERY === 0) {
-              if (!(await countdown(BATCH_PAUSE_SECS, "batch"))) break;
+            // Jeda tiap SYNC_BATCH.size entri terkirim (ramah beban server).
+            if (processed % SYNC_BATCH.size === 0) {
+              if (!(await countdown(SYNC_BATCH.pauseSecs, "batch"))) break;
             } else {
               await sleep(120); // pacing kecil
             }
@@ -1409,7 +1461,7 @@ export default function ModuleSyncPanel({
       setAutoWait(null);
       setAutoWaitReason(null);
       setQueueResults({});
-      setAutoSummary({ ok, fail });
+      setAutoSummary({ ok, fail, skipped: skipped ?? 0 });
       // Kembalikan tampilan normal + hitungan otoritatif (page 1).
       setPage(1);
       await load(f, 1, nf, df, dt, kq);
@@ -1540,8 +1592,6 @@ export default function ModuleSyncPanel({
       totalPages = 1,
       guard = 0;
     const MAX_LOOPS = 20000;
-    const BATCH_PAUSE_EVERY = 100;
-    const BATCH_PAUSE_SECS = 60;
     // Baris terkirim TIDAK rontok dari filter → maju halaman (bukan muat-ulang
     // halaman yang sama), dgn `seen` mencegah proses ganda saat paging bergeser.
     const seen = new Set<string>();
@@ -1598,8 +1648,8 @@ export default function ModuleSyncPanel({
           setRePutStats({ ok, fail, skip });
           if (outcome !== "skip") {
             processed++;
-            if (processed % BATCH_PAUSE_EVERY === 0) {
-              if (!(await countdown(BATCH_PAUSE_SECS, "batch"))) break;
+            if (processed % SYNC_BATCH.size === 0) {
+              if (!(await countdown(SYNC_BATCH.pauseSecs, "batch"))) break;
             } else {
               await sleep(120);
             }
@@ -1849,8 +1899,6 @@ export default function ModuleSyncPanel({
       totalPages = 1,
       guard = 0;
     const MAX_LOOPS = 20000;
-    const BATCH_PAUSE_EVERY = 100;
-    const BATCH_PAUSE_SECS = 60;
     const seen = new Set<string>();
 
     try {
@@ -1907,8 +1955,8 @@ export default function ModuleSyncPanel({
           }
           setRePutStats({ ok, fail, skip });
           processed++;
-          if (processed % BATCH_PAUSE_EVERY === 0) {
-            if (!(await countdown(BATCH_PAUSE_SECS, "batch"))) break;
+          if (processed % SYNC_BATCH.size === 0) {
+            if (!(await countdown(SYNC_BATCH.pauseSecs, "batch"))) break;
           } else {
             await sleep(120);
           }
@@ -2275,7 +2323,12 @@ export default function ModuleSyncPanel({
   }, [dateFrom, dateTo]);
 
   const eligibleCount = data
-    ? data.rows.filter((r) => !r.sent && !r.waitingRef).length
+    ? data.rows.filter((r) => !r.sent && !r.waitingRef && !notesMap[r.key])
+        .length
+    : 0;
+  // Baris bercatatan yang sedang disembunyikan untuk filter aktif.
+  const hiddenNotedCount = data?.hideNoted
+    ? countForFilter(data.notedHidden, filter)
     : 0;
   const queueTotal = Object.keys(queueResults).length;
   const queueDone = Object.values(queueResults).filter(
@@ -3306,8 +3359,8 @@ export default function ModuleSyncPanel({
                         disabled={loading || eligibleCount === 0 || busy}
                         title={
                           eligibleCount === 0
-                            ? "Tidak ada baris siap kirim di halaman ini (menunggu referensi & sudah terkirim dilewati)"
-                            : `POST ${eligibleCount} baris halaman ini ke Satu Sehat secara berurutan, langsung write-back`
+                            ? "Tidak ada baris siap kirim di halaman ini (menunggu referensi, bercatatan & sudah terkirim dilewati)"
+                            : `POST ${eligibleCount} baris halaman ini ke Satu Sehat secara berurutan, langsung write-back (baris bercatatan dilewati)`
                         }
                         className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-700 transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -3373,8 +3426,12 @@ export default function ModuleSyncPanel({
                       <button
                         type="button"
                         onClick={() => setAutoArmed(true)}
-                        disabled={loading || busy}
-                        title="Kirim SEMUA baris siap di seluruh halaman secara otomatis (per halaman lalu muat ulang); menunggu otomatis saat kena rate limit"
+                        disabled={loading || busy || !!noteFilter}
+                        title={
+                          noteFilter
+                            ? "Auto Kirim tidak tersedia saat filter catatan aktif: baris bercatatan tidak pernah dikirim otomatis"
+                            : `Kirim SEMUA baris siap di seluruh halaman secara otomatis. Baris bercatatan dilewati. Jeda ${SYNC_BATCH.pauseSecs} dtk tiap ${SYNC_BATCH.size} entri; menunggu otomatis saat kena rate limit`
+                        }
                         className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-semibold text-violet-700 transition-colors hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <LuZap className="h-3.5 w-3.5" />
@@ -3711,6 +3768,30 @@ export default function ModuleSyncPanel({
                     · menampilkan baris bercatatan
                   </span>
                 )}
+
+                {/* Sembunyikan bercatatan (noted=exclude) — Auto Kirim selalu melewatinya */}
+                <label
+                  title="Sembunyikan baris yang punya catatan (warna apa pun) dari tabel & hitungan. Auto Kirim dan Kirim Antrian selalu melewati baris bercatatan; hapus catatannya untuk mengembalikan baris ke antrian otomatis."
+                  className={`ml-auto inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-teal-700 has-[:focus-visible]:ring-offset-1 ${
+                    hideNoted
+                      ? "border-teal-300 bg-teal-50 text-teal-800"
+                      : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                  } ${busy ? "cursor-not-allowed opacity-60" : ""}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={hideNoted}
+                    disabled={busy}
+                    onChange={(e) => changeHideNoted(e.target.checked)}
+                    className="h-3.5 w-3.5 cursor-pointer accent-teal-700 focus-visible:outline-none"
+                  />
+                  Sembunyikan bercatatan
+                  {hideNoted && (
+                    <span className="rounded-full bg-teal-100 px-1.5 py-0.5 text-[10px] tabular-nums text-teal-800">
+                      {fmt(hiddenNotedCount)} disembunyikan
+                    </span>
+                  )}
+                </label>
               </div>
 
               {/* Banner auto-kirim */}
@@ -3731,7 +3812,7 @@ export default function ModuleSyncPanel({
                           <>
                             <LuClock className="h-3.5 w-3.5 shrink-0" />
                             {autoWaitReason === "batch"
-                              ? `Jeda tiap 100 entri — melanjutkan dalam ${autoWait}s…`
+                              ? `Jeda tiap ${SYNC_BATCH.size} entri — melanjutkan dalam ${autoWait}s…`
                               : `Kena rate limit — menunggu ${autoWait}s sampai reset, lalu lanjut otomatis…`}
                           </>
                         ) : (
@@ -3755,6 +3836,14 @@ export default function ModuleSyncPanel({
                               {" · "}
                               <span className="font-semibold text-amber-700">
                                 {fmt(autoSummary.fail)} gagal (dicatat kuning)
+                              </span>
+                            </>
+                          )}
+                          {autoSummary.skipped > 0 && (
+                            <>
+                              {" · "}
+                              <span className="font-semibold text-slate-700">
+                                {fmt(autoSummary.skipped)} bercatatan dilewati
                               </span>
                             </>
                           )}
@@ -3823,8 +3912,8 @@ export default function ModuleSyncPanel({
                           dari {fmt(queueSummary.total)} baris. Baris{" "}
                           <span className="font-semibold">
                             Menunggu {dependsOnAll ?? "referensi"}
-                          </span>{" "}
-                          &amp; sudah terkirim dilewati.
+                          </span>
+                          , bercatatan &amp; sudah terkirim dilewati.
                         </p>
                         <button
                           type="button"

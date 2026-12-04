@@ -1,10 +1,13 @@
 // app/api/ihs/[module]/route.ts
 // GET status sinkronisasi modul IHS (read-only) untuk panel di halaman modul.
 // 🔒 Hanya membaca SIMGOS (SELECT). Terautentikasi + rate-limited.
+// `noted=exclude` → sembunyikan baris bercatatan (key dari ihs_row_notes, DB
+// app) langsung di kueri SIMGOS. Dipakai Auto Kirim agar baris bercatatan tak
+// pernah di-POST, dan oleh sakelar "Sembunyikan bercatatan" di tabel.
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
-import { checkRateLimit, RATE_LIMITS } from "@/app/lib/rate-limit";
+import { checkRateLimit, RATE_LIMITS, SYNC_LIMIT_PREFIX } from "@/app/lib/rate-limit";
 import { getModuleSpec } from "@/app/lib/ihs/registry";
 import {
   getModuleSyncSummary,
@@ -19,6 +22,7 @@ import {
 import {
   getNotesForKeys,
   getNoteCounts,
+  listAllNotedKeys,
   listNotedKeys,
   type NoteFilter,
 } from "@/app/lib/ihs/notes.dal";
@@ -67,7 +71,7 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ module: string }> },
 ) {
-  const limited = checkRateLimit(request, RATE_LIMITS.api, "ihs");
+  const limited = checkRateLimit(request, RATE_LIMITS.sync, SYNC_LIMIT_PREFIX.list);
   if (limited) return limited;
 
   const session = await getSession();
@@ -89,6 +93,7 @@ export async function GET(
   const noteFilter = normNoteFilter(sp.get("note"));
   const keyQuery = normKey(sp.get("key"));
   const jenisFilter = normJenis(sp.get("jenis"));
+  const hideNotedParam = sp.get("noted") === "exclude";
   const requestedPage = Math.max(1, Number.parseInt(sp.get("page") ?? "1", 10) || 1);
 
   // Rentang tanggal hanya berlaku bila modul mendukung (spec.dateKey).
@@ -97,9 +102,15 @@ export async function GET(
     ? { from: normDate(sp.get("from")), to: normDate(sp.get("to")) }
     : undefined;
 
+  // Mode "bercatatan" (listing dari tabel notes) mengabaikan noted=exclude.
+  // Pencarian key diprioritaskan → lewati mode bercatatan.
+  const notedMode = !!noteFilter && !keyQuery;
+  const hideNoted = hideNotedParam && !notedMode;
+
   try {
-    const [summary, noteCounts] = await Promise.all([
-      getModuleSyncSummary(spec, range, keyQuery, jenisFilter),
+    const hideKeys = hideNoted ? await listAllNotedKeys(spec.module) : undefined;
+    const [{ summary, hidden }, noteCounts] = await Promise.all([
+      getModuleSyncSummary(spec, range, keyQuery, jenisFilter, hideKeys),
       getNoteCounts(spec.module),
     ]);
 
@@ -120,12 +131,15 @@ export async function GET(
       noteCounts,
       filter,
       noteFilter,
+      hideNoted,
+      // Hitungan baris bercatatan yang disembunyikan (per status) — null bila
+      // tidak menyembunyikan.
+      notedHidden: hidden,
       pageSize: PAGE_SIZE,
     };
 
     // ── Mode "bercatatan": listing didorong tabel notes (DB kita) ──
-    // Pencarian key (keyQuery) diprioritaskan → lewati mode bercatatan.
-    if (noteFilter && !keyQuery) {
+    if (notedMode) {
       const totalRows =
         noteFilter === "ada" ? noteCounts.total : noteCounts[noteFilter];
       const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
@@ -159,6 +173,7 @@ export async function GET(
       range,
       keyQuery,
       jenisFilter,
+      hideKeys,
     );
     const notes = await getNotesForKeys(
       spec.module,

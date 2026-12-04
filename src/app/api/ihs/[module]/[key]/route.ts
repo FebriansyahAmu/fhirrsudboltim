@@ -4,7 +4,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
-import { checkRateLimit, RATE_LIMITS } from "@/app/lib/rate-limit";
+import { checkRateLimit, RATE_LIMITS, SYNC_LIMIT_PREFIX } from "@/app/lib/rate-limit";
 import { getModuleSpec } from "@/app/lib/ihs/registry";
 import { getModulePayload } from "@/app/lib/ihs/module-sync";
 import { getPatientCreatePayload } from "@/app/lib/ihs/patient.source";
@@ -51,7 +51,7 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ module: string; key: string }> },
 ) {
-  const limited = checkRateLimit(request, RATE_LIMITS.api, "ihs");
+  const limited = checkRateLimit(request, RATE_LIMITS.sync, SYNC_LIMIT_PREFIX.payload);
   if (limited) return limited;
 
   const session = await getSession();
