@@ -1,28 +1,25 @@
+import Image from "next/image";
+
 export default function LoginHeader() {
   return (
     <div className="mb-8">
-      {/* Logo lockup — hanya tampil di mobile (panel merek tersembunyi <lg) */}
-      <div className="mb-8 flex items-center gap-3 lg:hidden">
-        <span className="grid h-11 w-11 place-items-center rounded-2xl bg-white shadow-sm ring-1 ring-slate-200">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/ehis-logo.svg"
-            alt="Logo Satu Sehat BOLTIM"
-            width={28}
-            height={28}
-            className="h-7 w-7 object-contain"
-          />
+      {/* Lockup logo hanya di bawah lg (panel merek tersembunyi). */}
+      <div className="mb-10 flex items-center gap-3 lg:hidden">
+        <span className="flex size-10 items-center justify-center rounded-xl bg-card ring-1 ring-border">
+          <Image src="/ehis-logo.svg" alt="" width={24} height={24} />
         </span>
-        <div className="leading-tight">
-          <p className="text-sm font-bold text-slate-900">Satu Sehat BOLTIM</p>
-          <p className="text-xs text-slate-500">Integrasi FHIR RSUD BOLTIM</p>
-        </div>
+        <span className="grid leading-tight">
+          <span className="text-sm font-semibold">
+            Satu Sehat <span className="text-primary">BOLTIM</span>
+          </span>
+          <span className="text-xs text-muted-foreground">
+            RSUD Bolaang Mongondow Timur
+          </span>
+        </span>
       </div>
 
-      <h2 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-        Masuk ke sistem
-      </h2>
-      <p className="mt-2 text-sm text-slate-500">
+      <h1 className="text-2xl/8 font-semibold tracking-tight">Masuk ke sistem</h1>
+      <p className="mt-1.5 text-sm text-pretty text-muted-foreground">
         Gunakan akun operator untuk mengakses dashboard integrasi.
       </p>
     </div>

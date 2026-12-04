@@ -3,39 +3,39 @@
 
 import type { ModuleInfo } from "../types/api";
 import {
-  LuClipboardList,
-  LuStethoscope,
-  LuActivity,
-  LuFlaskConical,
-  LuSyringe,
-  LuHandshake,
-  LuMapPin,
-  LuUserRound,
-  LuBriefcaseMedical,
-  LuBuilding2,
-  LuPill,
-  LuTablets,
-  LuPillBottle,
-  LuNotebookPen,
-  LuTriangleAlert,
-  LuScan,
-  LuFileChartColumn,
-  LuClipboardPlus,
-  LuFolderOpen,
-  LuClipboardCheck,
-  LuImages,
-  LuRadioTower,
-  LuFilePenLine,
-  LuTestTube,
-  LuFileText,
-} from "react-icons/lu";
+  ClipboardListIcon,
+  StethoscopeIcon,
+  ActivityIcon,
+  FlaskConicalIcon,
+  SyringeIcon,
+  HandshakeIcon,
+  MapPinIcon,
+  UserRoundIcon,
+  BriefcaseMedicalIcon,
+  Building2Icon,
+  PillIcon,
+  TabletsIcon,
+  PillBottleIcon,
+  NotebookPenIcon,
+  TriangleAlertIcon,
+  ScanIcon,
+  FileChartColumnIcon,
+  ClipboardPlusIcon,
+  FolderOpenIcon,
+  ClipboardCheckIcon,
+  ImagesIcon,
+  RadioTowerIcon,
+  FilePenLineIcon,
+  TestTubeIcon,
+  FileTextIcon,
+} from "lucide-react";
 
 export const FHIR_MODULES: ModuleInfo[] = [
   // ── Resources - Prerequisites (master data yang harus disiapkan lebih dulu) ──
   {
     name: "Organization",
     path: "/organization",
-    icon: LuBuilding2,
+    icon: Building2Icon,
     desc: "Data fasilitas & departemen",
     group: "Resources - Prerequisites",
     methods: ["GET", "POST", "PUT", "PATCH"],
@@ -44,7 +44,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Location",
     path: "/location",
-    icon: LuMapPin,
+    icon: MapPinIcon,
     desc: "Lokasi poli & ruangan",
     group: "Resources - Prerequisites",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -53,7 +53,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Practitioner",
     path: "/practitioner",
-    icon: LuBriefcaseMedical,
+    icon: BriefcaseMedicalIcon,
     desc: "Data dokter",
     group: "Resources - Prerequisites",
     methods: ["GET"],
@@ -62,7 +62,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Patient",
     path: "/patient",
-    icon: LuUserRound,
+    icon: UserRoundIcon,
     desc: "Data pasien",
     group: "Resources - Prerequisites",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -71,7 +71,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "CarePlan",
     path: "/careplan",
-    icon: LuClipboardList,
+    icon: ClipboardListIcon,
     desc: "Rencana perawatan pasien",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -80,7 +80,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "ClinicalImpression",
     path: "/clinical-impression",
-    icon: LuStethoscope,
+    icon: StethoscopeIcon,
     desc: "Penilaian klinis pasien",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -89,7 +89,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Condition",
     path: "/condition",
-    icon: LuActivity,
+    icon: ActivityIcon,
     desc: "Kondisi & diagnosis",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -98,7 +98,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Composition",
     path: "/composition",
-    icon: LuFileText,
+    icon: FileTextIcon,
     desc: "Resume medis (discharge summary)",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -107,7 +107,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Observation",
     path: "/observation",
-    icon: LuFlaskConical,
+    icon: FlaskConicalIcon,
     desc: "Hasil observasi & lab",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -116,7 +116,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Procedure",
     path: "/procedure",
-    icon: LuSyringe,
+    icon: SyringeIcon,
     desc: "Tindakan medis",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -125,7 +125,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Encounter",
     path: "/encounter",
-    icon: LuHandshake,
+    icon: HandshakeIcon,
     desc: "Kunjungan pasien",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -134,7 +134,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Medication",
     path: "/medication",
-    icon: LuTablets,
+    icon: TabletsIcon,
     desc: "Definisi obat (KFA)",
     group: "Obat & Diagnosa",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -143,7 +143,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "MedicationRequest",
     path: "/medication-request",
-    icon: LuPill,
+    icon: PillIcon,
     desc: "Resep obat",
     group: "Obat & Diagnosa",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -152,7 +152,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "MedicationDispense",
     path: "/medication-dispense",
-    icon: LuPillBottle,
+    icon: PillBottleIcon,
     desc: "Penyerahan obat",
     group: "Obat & Diagnosa",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -161,7 +161,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "MedicationStatement",
     path: "/medication-statement",
-    icon: LuNotebookPen,
+    icon: NotebookPenIcon,
     desc: "Riwayat penggunaan obat",
     group: "Obat & Diagnosa",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -170,7 +170,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "AllergyIntolerance",
     path: "/allergy",
-    icon: LuTriangleAlert,
+    icon: TriangleAlertIcon,
     desc: "Alergi pasien",
     group: "Obat & Diagnosa",
     methods: ["POST", "GET"],
@@ -179,7 +179,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "ImagingStudy",
     path: "/imaging-study",
-    icon: LuScan,
+    icon: ScanIcon,
     desc: "Pencarian studi pencitraan radiologi (DICOM)",
     group: "Klinis",
     methods: ["GET"],
@@ -188,7 +188,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "DiagnosticReport",
     path: "/diagnostic-report",
-    icon: LuFileChartColumn,
+    icon: FileChartColumnIcon,
     desc: "Laporan diagnostik (hasil lab)",
     group: "Obat & Diagnosa",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -197,7 +197,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "ServiceRequest",
     path: "/service-request",
-    icon: LuClipboardPlus,
+    icon: ClipboardPlusIcon,
     desc: "Permintaan pemeriksaan radiologi",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -206,7 +206,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "Specimen",
     path: "/specimen",
-    icon: LuTestTube,
+    icon: TestTubeIcon,
     desc: "Spesimen laboratorium pasien",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -215,7 +215,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "EpisodeOfCare",
     path: "/episode-of-care",
-    icon: LuFolderOpen,
+    icon: FolderOpenIcon,
     desc: "Episode perawatan pasien",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -224,7 +224,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "QuestionnaireResponse",
     path: "/questionnaire-response",
-    icon: LuClipboardCheck,
+    icon: ClipboardCheckIcon,
     desc: "Jawaban kuesioner klinis",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
@@ -233,7 +233,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "JpgToDicom",
     path: "/jpg-to-dcm",
-    icon: LuImages,
+    icon: ImagesIcon,
     desc: "Konversi file JPG/JPEG ke format DICOM (CR Thorax PA)",
     group: "Utilitas",
     methods: [],
@@ -242,7 +242,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "DicomRouter",
     path: "/dicom-router",
-    icon: LuRadioTower,
+    icon: RadioTowerIcon,
     desc: "Kirim file DICOM ke DICOM Router via storescu (DCMTK)",
     group: "Utilitas",
     methods: [],
@@ -251,7 +251,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
   {
     name: "PatchAcsn",
     path: "/patch-acsn",
-    icon: LuFilePenLine,
+    icon: FilePenLineIcon,
     desc: "Tambahkan atau ubah Accession Number pada file .dcm yang sudah ada",
     group: "Utilitas",
     methods: [],
@@ -265,6 +265,14 @@ export const MODULE_GROUPS = [
   "Obat & Diagnosa",
   "Utilitas",
 ] as const;
+
+/** Label grup untuk navigasi (nilai ModuleGroup dipertahankan untuk data). */
+export const MODULE_GROUP_LABEL: Record<(typeof MODULE_GROUPS)[number], string> = {
+  "Resources - Prerequisites": "Prasyarat",
+  Klinis: "Klinis",
+  "Obat & Diagnosa": "Obat & Diagnosa",
+  Utilitas: "Utilitas",
+};
 
 export const METHOD_CONFIG = {
   GET: { label: "Ambil data", color: "blue" },
