@@ -1,7 +1,7 @@
 // lib/types/api.ts
 // Tipe-tipe untuk API response, log pengiriman, dan UI state
 
-import type { IconType } from "react-icons";
+import type { LucideIcon } from "lucide-react";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -32,7 +32,7 @@ export interface DeliveryLog {
 export interface ModuleInfo {
   name: string;
   path: string;
-  icon: IconType;
+  icon: LucideIcon;
   desc: string;
   group: ModuleGroup;
   methods: HttpMethod[];

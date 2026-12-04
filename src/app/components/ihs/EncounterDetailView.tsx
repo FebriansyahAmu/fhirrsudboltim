@@ -506,7 +506,7 @@ export default function EncounterDetailView({ refId }: { refId: string }) {
       {enc && enc.found && (
         <div className="grid gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
           {/* ══ RAIL KIRI: identitas pasien + filter + navigasi famili ══ */}
-          <aside className="space-y-4 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:self-start lg:overflow-y-auto lg:pr-1">
+          <aside className="space-y-4 lg:sticky lg:top-18 lg:max-h-[calc(100dvh-5.5rem)] lg:self-start lg:overflow-y-auto lg:pr-1">
             {/* Kartu identitas pasien (rekam medis) */}
             <div className="overflow-hidden rounded-2xl border border-slate-200/70 bg-white shadow-sm">
               <div className="relative bg-linear-to-br from-blue-50 via-white to-cyan-50 p-4">

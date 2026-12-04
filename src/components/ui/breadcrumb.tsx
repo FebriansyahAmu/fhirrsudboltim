@@ -6,7 +6,7 @@ import { ChevronRightIcon, MoreHorizontalIcon } from "lucide-react"
 function Breadcrumb({ className, ...props }: React.ComponentProps<"nav">) {
   return (
     <nav
-      aria-label="breadcrumb"
+      aria-label="Jejak navigasi"
       data-slot="breadcrumb"
       className={cn(className)}
       {...props}
@@ -49,7 +49,10 @@ function BreadcrumbLink({
   return (
     <Comp
       data-slot="breadcrumb-link"
-      className={cn("transition-colors hover:text-foreground", className)}
+      className={cn(
+        "underline-offset-4 transition-colors hover:text-foreground hover:underline",
+        className
+      )}
       {...props}
     />
   )
@@ -105,7 +108,7 @@ function BreadcrumbEllipsis({
     >
       <MoreHorizontalIcon
       />
-      <span className="sr-only">More</span>
+      <span className="sr-only">Lainnya</span>
     </span>
   )
 }
