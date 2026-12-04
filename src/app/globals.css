@@ -125,11 +125,14 @@
 }
 
 @theme inline {
-  /* Geist Sans + Geist Mono (font situs ui.shadcn.com) dari next/font. */
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  /* Geist Sans + Geist Mono (font situs ui.shadcn.com) dari next/font.
+     Fallback DI DALAM var(): bila variabel next/font tidak ada, var() tanpa
+     fallback membuat seluruh deklarasi invalid → browser jatuh ke serif
+     bawaan (Times). Dengan fallback, paling buruk tampil sans-serif sistem. */
+  --font-sans: var(--font-geist-sans, ui-sans-serif), system-ui, sans-serif;
   --font-mono:
-    var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-heading: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+    var(--font-geist-mono, ui-monospace), SFMono-Regular, Menlo, monospace;
+  --font-heading: var(--font-geist-sans, ui-sans-serif), system-ui, sans-serif;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
