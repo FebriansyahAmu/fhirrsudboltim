@@ -22,7 +22,7 @@ interface MarkMeta {
   icon: LucideIcon;
   /** Pasangan token teks/latar badge. */
   className: string;
-  /** Latar sorotan baris tabel yang bercatatan. */
+  /** Sorotan baris bercatatan: isi --tint/--tint-a untuk ROW_BG di SyncTable. */
   row: string;
 }
 
@@ -31,25 +31,25 @@ export const MARK_META: Record<Mark, MarkMeta> = {
     label: "Perlu koreksi",
     icon: CircleAlertIcon,
     className: "bg-danger-muted text-destructive",
-    row: "bg-danger-muted/70",
+    row: "[--tint:var(--color-danger-muted)] [--tint-a:70%]",
   },
   kuning: {
     label: "Ditinjau",
     icon: EyeIcon,
     className: "bg-warning-muted text-warning",
-    row: "bg-warning-muted/70",
+    row: "[--tint:var(--color-warning-muted)] [--tint-a:70%]",
   },
   hijau: {
     label: "Selesai",
     icon: CircleCheckIcon,
     className: "bg-success-muted text-success",
-    row: "bg-success-muted/70",
+    row: "[--tint:var(--color-success-muted)] [--tint-a:70%]",
   },
   biru: {
     label: "Catatan",
     icon: StickyNoteIcon,
     className: "bg-info-muted text-info",
-    row: "bg-info-muted/70",
+    row: "[--tint:var(--color-info-muted)] [--tint-a:70%]",
   },
 };
 

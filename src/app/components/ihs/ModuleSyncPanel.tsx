@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import DateRangePicker from "./DateRangePicker";
+import { SYNC_BATCH } from "@/app/lib/ihs/sync-client";
 import {
   LuChevronDown,
   LuDatabase,
@@ -34,12 +35,6 @@ import {
 
 type SyncFilter = "semua" | "terkirim" | "belum" | "siap";
 
-/**
- * Batch kirim berurutan (Auto Kirim, re-PUT LAB, re-PUT Encounter): jeda
- * `pauseSecs` detik setiap `size` entri. Selaras RATE_LIMITS.sync di server
- * (120/menit per jalur) → satu batch penuh muat tanpa 429.
- */
-const SYNC_BATCH = { size: 100, pauseSecs: 50 } as const;
 
 interface SummaryCounts {
   total: number;

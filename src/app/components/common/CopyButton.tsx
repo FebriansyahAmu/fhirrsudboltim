@@ -23,6 +23,11 @@ interface CopyButtonProps {
   /** Nama aksesibel & isi tooltip saat diam, mis. "Salin payload". */
   label?: string;
   size?: "icon-xs" | "icon-sm" | "icon";
+  /**
+   * Teks tampak di samping ikon (tombol outline kecil), mis. "Salin JSON".
+   * Tanpa ini tombol hanya ikon dengan tooltip.
+   */
+  text?: string;
   className?: string;
 }
 
@@ -34,6 +39,7 @@ export function CopyButton({
   value,
   label = TEXT.idle,
   size = "icon-sm",
+  text: visibleText,
   className,
 }: CopyButtonProps) {
   const [state, setState] = useState<CopyState>("idle");
@@ -56,6 +62,34 @@ export function CopyButton({
   const Icon =
     state === "copied" ? CheckIcon : state === "error" ? TriangleAlertIcon : CopyIcon;
 
+  const live = (
+    <span className="sr-only" aria-live="polite">
+      {state === "copied" ? "Tersalin ke clipboard" : state === "error" ? TEXT.error : ""}
+    </span>
+  );
+
+  if (visibleText) {
+    return (
+      <>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={copy}
+          className={cn(
+            state === "copied" && "text-success",
+            state === "error" && "text-destructive",
+            className,
+          )}
+        >
+          <Icon aria-hidden data-icon="inline-start" />
+          {state === "idle" ? visibleText : TEXT[state]}
+        </Button>
+        {live}
+      </>
+    );
+  }
+
   return (
     <>
       <Tooltip>
@@ -77,9 +111,7 @@ export function CopyButton({
         </TooltipTrigger>
         <TooltipContent>{text}</TooltipContent>
       </Tooltip>
-      <span className="sr-only" aria-live="polite">
-        {state === "copied" ? "Tersalin ke clipboard" : state === "error" ? TEXT.error : ""}
-      </span>
+      {live}
     </>
   );
 }
