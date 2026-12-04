@@ -437,13 +437,21 @@ export default function UiPreview() {
         </Tabs>
       </Section>
 
-      <Section title="Dashboard" description="Pratinjau dashboard lengkap dengan data tiruan ada di halaman tersendiri.">
-        <Button variant="outline" size="sm" asChild>
-          <Link href="/ui-preview/dashboard">
-            Buka pratinjau dashboard
-            <ArrowRightIcon data-icon="inline-end" aria-hidden />
-          </Link>
-        </Button>
+      <Section title="Dashboard & Analitik" description="Pratinjau lengkap dengan data tiruan ada di halaman tersendiri.">
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/dashboard">
+              Buka pratinjau dashboard
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/analitik">
+              Buka pratinjau analitik
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
+        </div>
       </Section>
 
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">

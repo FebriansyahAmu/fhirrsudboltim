@@ -28,26 +28,8 @@ export function NotesCard({ notes }: { notes: NotesSummaryLite | null }) {
           </Badge>
         </CardAction>
       </CardHeader>
-      <CardContent className="@container/catatan space-y-3">
-        {/* 2×2 bila muat (≥ 20rem); di kartu sempit satu kolom agar label tidak terpotong. */}
-        {notes && (
-          <ul role="list" className="grid gap-2 @xs/catatan:grid-cols-2">
-            {MARKS.map((mark) => {
-              const meta = MARK_META[mark];
-              const Icon = meta.icon;
-              const count = notes.byMark[mark];
-              return (
-                <li key={mark} className="flex items-center gap-2 rounded-lg border px-2.5 py-2">
-                  <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-md", meta.className)}>
-                    <Icon aria-hidden className="size-3.5" />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{meta.label}</span>
-                  <span className="text-sm font-semibold tabular-nums">{formatNumber(count)}</span>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+      <CardContent className="space-y-3">
+        {notes && <MarkTiles byMark={notes.byMark} />}
         <Button variant="outline" size="sm" className="w-full" asChild>
           <Link href="/ihs/patient">
             Buka Monitor SIMGOS
@@ -56,5 +38,31 @@ export function NotesCard({ notes }: { notes: NotesSummaryLite | null }) {
         </Button>
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Empat tanda catatan (ikon + label + jumlah). 2×2 bila muat (≥ 20rem);
+ * di kartu sempit satu kolom agar label tidak terpotong.
+ */
+export function MarkTiles({ byMark }: { byMark: NotesSummaryLite["byMark"] }) {
+  return (
+    <div className="@container/catatan">
+      <ul role="list" className="grid gap-2 @xs/catatan:grid-cols-2">
+        {MARKS.map((mark) => {
+          const meta = MARK_META[mark];
+          const Icon = meta.icon;
+          return (
+            <li key={mark} className="flex items-center gap-2 rounded-lg border px-2.5 py-2">
+              <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-md", meta.className)}>
+                <Icon aria-hidden className="size-3.5" />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{meta.label}</span>
+              <span className="text-sm font-semibold tabular-nums">{formatNumber(byMark[mark])}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

@@ -1,266 +1,238 @@
 // lib/dal/analytics.dal.ts
-// ─────────────────────────────────────────────────────────────
-// Agregasi analitik pengiriman FHIR → Satu Sehat.
+// Agregasi halaman Analitik dari DB kita (delivery_logs, ihs_row_notes).
+// Read-only, TIDAK menyentuh SIMGOS (cakupan SIMGOS ada di coverage.dal, cache 5 menit).
 //
-// 🔒 SUMBER DATA: HANYA DB kita sendiri (`delivery_logs`, MySQL/MariaDB) —
-//    TIDAK menyentuh SIMGOS sama sekali. Semua agregasi dilakukan lewat
-//    GROUP BY di sisi DB (indeks: resource_type, status, sent_at), bukan
-//    di aplikasi, agar ringan. Semua kueri di-scope per-user + rentang waktu.
-// ─────────────────────────────────────────────────────────────
+// Zona waktu: sent_at disimpan UTC; ember hari/jam dihitung dalam WITA (UTC+8)
+// dengan menggeser sent_at di SQL — sama seperti Dashboard.
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/db/prisma";
+import { DAILY_FORMAT, TZ_OFFSET_MIN, dailyBuckets, dayWindow, type PeriodWindow } from "@/app/components/dashboard/buckets";
+import { ANALYTICS_PERIOD_META, type AnalyticsPeriod } from "@/app/components/analytics/filters";
+import type {
+  AnalyticsData,
+  AnalyticsNotes,
+  CodeCount,
+  DailyPoint,
+  LatencyBucket,
+  ResourcePerf,
+} from "@/app/components/analytics/types";
+import type { PeriodTotals } from "@/app/components/dashboard/types";
+import {
+  iso,
+  lastActivityAt,
+  num,
+  numOrNull,
+  resourceFilter,
+  topFailures,
+  totalsBetween,
+} from "./delivery-agg";
 
-export interface AnalyticsPoint {
-  date: string; // YYYY-MM-DD (lokal)
-  total: number;
-  success: number;
-  error: number;
-}
+// ── Catatan operator (global, kondisi saat ini) ─────────────────────────────
 
-export interface ResourceStat {
-  resourceType: string;
-  total: number;
-  success: number;
-  error: number;
-  avgMs: number | null;
-  lastAt: string | null; // ISO
-}
-
-export interface MethodStat {
-  method: string;
-  count: number;
-}
-
-export interface AnalyticsData {
-  rangeDays: number;
-  generatedAt: string; // ISO
-  totals: {
-    total: number;
-    success: number;
-    error: number;
-    successRate: number; // 0..100
-    avgMs: number | null;
-    windowTotal: number;
-    prevWindowTotal: number;
-    growthPct: number | null; // window vs previous window
-    activeResources: number;
-    lastActivityAt: string | null; // ISO
-  };
-  series: AnalyticsPoint[];
-  resources: ResourceStat[];
-  methods: MethodStat[];
-}
-
-/** Koersi nilai agregat (bigint/Decimal/string/number/null) → number. */
-function num(v: unknown): number {
-  if (v == null) return 0;
-  if (typeof v === "bigint") return Number(v);
-  if (typeof v === "number") return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function toIso(v: unknown): string | null {
-  if (!v) return null;
-  const d = v instanceof Date ? v : new Date(String(v));
-  return isNaN(d.getTime()) ? null : d.toISOString();
-}
-
-/** Awal hari (00:00 waktu lokal server) untuk sebuah Date. */
-function startOfDay(d: Date): Date {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
-}
-
-function ymd(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-const ALLOWED_DAYS = [7, 30, 90] as const;
-export function normalizeDays(v: unknown): number {
-  const n = Number(v);
-  return (ALLOWED_DAYS as readonly number[]).includes(n) ? n : 30;
-}
-
-// ── Ringkasan catatan tindak lanjut (ihs_row_notes, DB kita) ──────────────
-export interface NotesSummary {
-  total: number;
-  byMark: { merah: number; kuning: number; hijau: number; biru: number; tanpa: number };
-  byModule: { module: string; total: number }[]; // modul dgn catatan terbanyak
-}
-
-/** Ringkasan catatan (global, lintas modul) — sumber DB kita, ringan. */
-export async function getNotesSummary(): Promise<NotesSummary> {
-  const [byMarkRaw, byModuleRaw] = await Promise.all([
-    prisma.ihs_row_notes.groupBy({ by: ["mark"], _count: { _all: true } }),
-    prisma.ihs_row_notes.groupBy({
-      by: ["module"],
-      _count: { _all: true },
-      orderBy: { _count: { module: "desc" } },
-      take: 6,
-    }),
-  ]);
+/** Ringkasan catatan: per tanda + modul dengan catatan terbanyak (satu kueri). */
+export async function getNotesSummary(): Promise<AnalyticsNotes> {
+  const groups = await prisma.ihs_row_notes.groupBy({
+    by: ["module", "mark"],
+    _count: { _all: true },
+  });
 
   const byMark = { merah: 0, kuning: 0, hijau: 0, biru: 0, tanpa: 0 };
+  const modules = new Map<string, { total: number; merah: number }>();
   let total = 0;
-  for (const g of byMarkRaw) {
+  for (const g of groups) {
     const n = g._count._all;
     total += n;
     const m = g.mark;
-    if (m === "merah" || m === "kuning" || m === "hijau" || m === "biru") {
-      byMark[m] += n;
-    } else {
-      byMark.tanpa += n;
-    }
+    if (m === "merah" || m === "kuning" || m === "hijau" || m === "biru") byMark[m] += n;
+    else byMark.tanpa += n;
+    const cur = modules.get(g.module) ?? { total: 0, merah: 0 };
+    cur.total += n;
+    if (m === "merah") cur.merah += n;
+    modules.set(g.module, cur);
   }
 
-  const byModule = byModuleRaw.map((g) => ({
-    module: g.module,
-    total: g._count._all,
-  }));
+  const byModule = [...modules.entries()]
+    .map(([module, v]) => ({ module, ...v }))
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 6);
 
   return { total, byMark, byModule };
 }
 
-/**
- * Ambil seluruh data analitik untuk satu user pada rentang `days` hari.
- * Menjalankan beberapa kueri agregat secara paralel (semua di DB kita).
- */
-export async function getAnalytics(
-  userId: string,
-  days: number,
-): Promise<AnalyticsData> {
-  const rangeDays = normalizeDays(days);
-  const now = new Date();
-  const windowStart = new Date(startOfDay(now));
-  windowStart.setDate(windowStart.getDate() - (rangeDays - 1)); // termasuk hari ini
-  const prevStart = new Date(windowStart);
-  prevStart.setDate(prevStart.getDate() - rangeDays);
+// ── Kiriman ─────────────────────────────────────────────────────────────────
 
-  // Tipe baris mentah dari $queryRaw.
-  type SeriesRow = { d: string; total: unknown; success: unknown; error: unknown };
-  type TotalsRow = { total: unknown; success: unknown; error: unknown; avgMs: unknown };
-  type CountRow = { total: unknown };
-  type ResRow = {
-    resource_type: string;
-    total: unknown;
-    success: unknown;
-    error: unknown;
-    avgMs: unknown;
-    lastAt: unknown;
-  };
-  type MethodRow = { method: string; count: unknown };
-  type LastRow = { lastAt: unknown };
+const SHIFT = TZ_OFFSET_MIN; // menit, untuk DATE_ADD(sent_at, INTERVAL … MINUTE)
 
-  const [seriesRaw, totalsRow, prevRow, resRaw, methodRaw, lastRow] =
-    await Promise.all([
-      prisma.$queryRaw<SeriesRow[]>`
-        SELECT DATE_FORMAT(sent_at, '%Y-%m-%d') AS d,
-               CAST(COUNT(*) AS SIGNED)                 AS total,
-               CAST(SUM(status = 'success') AS SIGNED)  AS success,
-               CAST(SUM(status = 'error') AS SIGNED)    AS error
-          FROM delivery_logs
-         WHERE user_id = ${userId} AND sent_at >= ${windowStart}
-         GROUP BY d
-         ORDER BY d`,
-      prisma.$queryRaw<TotalsRow[]>`
-        SELECT CAST(COUNT(*) AS SIGNED)                AS total,
-               CAST(SUM(status = 'success') AS SIGNED) AS success,
-               CAST(SUM(status = 'error') AS SIGNED)   AS error,
-               CAST(ROUND(AVG(time_ms)) AS SIGNED)     AS avgMs
-          FROM delivery_logs
-         WHERE user_id = ${userId} AND sent_at >= ${windowStart}`,
-      prisma.$queryRaw<CountRow[]>`
-        SELECT CAST(COUNT(*) AS SIGNED) AS total
-          FROM delivery_logs
-         WHERE user_id = ${userId}
-           AND sent_at >= ${prevStart} AND sent_at < ${windowStart}`,
-      prisma.$queryRaw<ResRow[]>`
-        SELECT resource_type,
-               CAST(COUNT(*) AS SIGNED)                 AS total,
-               CAST(SUM(status = 'success') AS SIGNED)  AS success,
-               CAST(SUM(status = 'error') AS SIGNED)    AS error,
-               CAST(ROUND(AVG(time_ms)) AS SIGNED)      AS avgMs,
-               MAX(sent_at)                             AS lastAt
-          FROM delivery_logs
-         WHERE user_id = ${userId} AND sent_at >= ${windowStart}
-         GROUP BY resource_type
-         ORDER BY total DESC`,
-      prisma.$queryRaw<MethodRow[]>`
-        SELECT method, CAST(COUNT(*) AS SIGNED) AS count
-          FROM delivery_logs
-         WHERE user_id = ${userId} AND sent_at >= ${windowStart}
-         GROUP BY method
-         ORDER BY count DESC`,
-      prisma.$queryRaw<LastRow[]>`
-        SELECT MAX(sent_at) AS lastAt
-          FROM delivery_logs
-         WHERE user_id = ${userId}`,
-    ]);
+/** Seri harian (+ jumlah time_ms agar rata-rata periode bisa dihitung tepat). */
+async function daily(userId: string, w: PeriodWindow, days: number, now: number, rf: Prisma.Sql) {
+  type Row = { k: string; total: unknown; success: unknown; error: unknown; sumMs: unknown };
+  const rows = await prisma.$queryRaw<Row[]>`
+    SELECT DATE_FORMAT(DATE_ADD(sent_at, INTERVAL ${SHIFT} MINUTE), ${DAILY_FORMAT}) AS k,
+           CAST(COUNT(*) AS SIGNED)                AS total,
+           CAST(SUM(status = 'success') AS SIGNED) AS success,
+           CAST(SUM(status = 'error') AS SIGNED)   AS error,
+           CAST(SUM(time_ms) AS SIGNED)            AS sumMs
+      FROM delivery_logs
+     WHERE user_id = ${userId} AND sent_at >= ${w.start} AND sent_at < ${w.end} ${rf}
+     GROUP BY k`;
+  const byKey = new Map(rows.map((r) => [String(r.k), r]));
 
-  // Zero-fill seri harian agar sumbu-x kontinu.
-  const byDay = new Map<string, SeriesRow>();
-  for (const r of seriesRaw) byDay.set(String(r.d), r);
-  const series: AnalyticsPoint[] = [];
-  for (let i = 0; i < rangeDays; i++) {
-    const d = new Date(windowStart);
-    d.setDate(d.getDate() + i);
-    const key = ymd(d);
-    const row = byDay.get(key);
-    series.push({
-      date: key,
-      total: num(row?.total),
-      success: num(row?.success),
-      error: num(row?.error),
-    });
-  }
+  let sumMs = 0;
+  const totals: PeriodTotals = { total: 0, success: 0, error: 0, avgMs: null };
+  const series: DailyPoint[] = dailyBuckets(days, now).map((b) => {
+    const r = byKey.get(b.key);
+    const total = num(r?.total);
+    const success = num(r?.success);
+    const ms = num(r?.sumMs);
+    totals.total += total;
+    totals.success += success;
+    totals.error += num(r?.error);
+    sumMs += ms;
+    return {
+      ...b,
+      total,
+      success,
+      error: num(r?.error),
+      avgMs: total > 0 ? Math.round(ms / total) : null,
+      rate: total > 0 ? success / total : null,
+    };
+  });
+  totals.avgMs = totals.total > 0 ? Math.round(sumMs / totals.total) : null;
+  return { series, totals };
+}
 
-  const t = totalsRow[0] ?? {};
-  const total = num(t.total);
-  const success = num(t.success);
-  const error = num(t.error);
-  const windowTotal = total;
-  const prevWindowTotal = num(prevRow[0]?.total);
-  const growthPct =
-    prevWindowTotal > 0
-      ? ((windowTotal - prevWindowTotal) / prevWindowTotal) * 100
-      : null;
-
-  const resources: ResourceStat[] = resRaw.map((r) => ({
+/** Semua resource pada periode — sengaja TANPA saringan resource. */
+async function resources(userId: string, w: PeriodWindow): Promise<ResourcePerf[]> {
+  type Row = { resource_type: string; total: unknown; success: unknown; error: unknown; avgMs: unknown; lastAt: unknown };
+  const rows = await prisma.$queryRaw<Row[]>`
+    SELECT resource_type,
+           CAST(COUNT(*) AS SIGNED)                AS total,
+           CAST(SUM(status = 'success') AS SIGNED) AS success,
+           CAST(SUM(status = 'error') AS SIGNED)   AS error,
+           CAST(ROUND(AVG(time_ms)) AS SIGNED)     AS avgMs,
+           MAX(sent_at)                            AS lastAt
+      FROM delivery_logs
+     WHERE user_id = ${userId} AND sent_at >= ${w.start} AND sent_at < ${w.end}
+     GROUP BY resource_type
+     ORDER BY total DESC`;
+  return rows.map((r) => ({
     resourceType: String(r.resource_type),
     total: num(r.total),
     success: num(r.success),
     error: num(r.error),
-    avgMs: r.avgMs == null ? null : num(r.avgMs),
-    lastAt: toIso(r.lastAt),
+    avgMs: numOrNull(r.avgMs),
+    lastAt: iso(r.lastAt),
   }));
+}
 
-  const methods: MethodStat[] = methodRaw.map((r) => ({
-    method: String(r.method),
-    count: num(r.count),
-  }));
+/** Kode status & metode dalam satu kueri (≤ belasan baris), dipisah di JS. */
+async function codes(userId: string, w: PeriodWindow, rf: Prisma.Sql) {
+  type Row = { status_code: unknown; method: string; total: unknown };
+  const rows = await prisma.$queryRaw<Row[]>`
+    SELECT status_code, method, CAST(COUNT(*) AS SIGNED) AS total
+      FROM delivery_logs
+     WHERE user_id = ${userId} AND sent_at >= ${w.start} AND sent_at < ${w.end} ${rf}
+     GROUP BY status_code, method`;
+  const statuses = new Map<string, number>();
+  const methods = new Map<string, number>();
+  for (const r of rows) {
+    const n = num(r.total);
+    const code = String(num(r.status_code));
+    statuses.set(code, (statuses.get(code) ?? 0) + n);
+    methods.set(String(r.method), (methods.get(String(r.method)) ?? 0) + n);
+  }
+  const sorted = (m: Map<string, number>): CodeCount[] =>
+    [...m.entries()].map(([code, total]) => ({ code, total })).sort((a, b) => b.total - a.total);
+  return { statuses: sorted(statuses), methods: sorted(methods) };
+}
+
+/** Jumlah kiriman per hari-dalam-minggu × jam (WITA). Senin = 0 … Minggu = 6. */
+async function heatmap(userId: string, w: PeriodWindow, rf: Prisma.Sql): Promise<number[][]> {
+  type Row = { d: unknown; h: unknown; total: unknown };
+  const rows = await prisma.$queryRaw<Row[]>`
+    SELECT DAYOFWEEK(DATE_ADD(sent_at, INTERVAL ${SHIFT} MINUTE)) AS d,
+           HOUR(DATE_ADD(sent_at, INTERVAL ${SHIFT} MINUTE))      AS h,
+           CAST(COUNT(*) AS SIGNED)                              AS total
+      FROM delivery_logs
+     WHERE user_id = ${userId} AND sent_at >= ${w.start} AND sent_at < ${w.end} ${rf}
+     GROUP BY d, h`;
+  const grid = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+  for (const r of rows) {
+    // DAYOFWEEK MySQL: 1 = Minggu … 7 = Sabtu → indeks Senin-dulu.
+    const day = (num(r.d) + 5) % 7;
+    const hour = num(r.h);
+    if (hour >= 0 && hour < 24) grid[day][hour] = num(r.total);
+  }
+  return grid;
+}
+
+const LATENCY: Omit<LatencyBucket, "total">[] = [
+  { key: "lt250", label: "< 250 ms", slow: false },
+  { key: "lt500", label: "250–500 ms", slow: false },
+  { key: "lt1000", label: "0,5–1 dtk", slow: false },
+  { key: "lt2000", label: "1–2 dtk", slow: false },
+  { key: "lt5000", label: "2–5 dtk", slow: true },
+  { key: "gte5000", label: "> 5 dtk", slow: true },
+];
+
+/** Sebaran waktu respons dalam 6 ember berurutan. */
+async function latency(userId: string, w: PeriodWindow, rf: Prisma.Sql): Promise<LatencyBucket[]> {
+  type Row = { b: unknown; total: unknown };
+  const rows = await prisma.$queryRaw<Row[]>`
+    SELECT CASE WHEN time_ms < 250  THEN 0
+                WHEN time_ms < 500  THEN 1
+                WHEN time_ms < 1000 THEN 2
+                WHEN time_ms < 2000 THEN 3
+                WHEN time_ms < 5000 THEN 4
+                ELSE 5 END             AS b,
+           CAST(COUNT(*) AS SIGNED) AS total
+      FROM delivery_logs
+     WHERE user_id = ${userId} AND sent_at >= ${w.start} AND sent_at < ${w.end} ${rf}
+     GROUP BY b`;
+  const counts = new Map(rows.map((r) => [num(r.b), num(r.total)]));
+  return LATENCY.map((b, i) => ({ ...b, total: counts.get(i) ?? 0 }));
+}
+
+/**
+ * Seluruh data Analitik untuk satu user, periode, dan (opsional) satu resource.
+ * Tabel per resource tidak disaring agar bisa dipakai memilih resource lain.
+ */
+export async function getAnalyticsData(
+  userId: string,
+  period: AnalyticsPeriod,
+  resource: string | null,
+): Promise<AnalyticsData> {
+  const now = Date.now();
+  const { days } = ANALYTICS_PERIOD_META[period];
+  const w = dayWindow(days, now);
+  const rf = resourceFilter(resource);
+
+  const [d, previous, resourceRows, failures, codeRows, heat, lat, lastAt] = await Promise.all([
+    daily(userId, w, days, now, rf),
+    totalsBetween(userId, w.prevStart, w.prevEnd, rf),
+    resources(userId, w),
+    topFailures(userId, w.start, w.end, 10, rf),
+    codes(userId, w, rf),
+    heatmap(userId, w, rf),
+    latency(userId, w, rf),
+    lastActivityAt(userId),
+  ]);
 
   return {
-    rangeDays,
-    generatedAt: now.toISOString(),
-    totals: {
-      total,
-      success,
-      error,
-      successRate: total > 0 ? (success / total) * 100 : 0,
-      avgMs: t.avgMs == null ? null : num(t.avgMs),
-      windowTotal,
-      prevWindowTotal,
-      growthPct,
-      activeResources: resources.length,
-      lastActivityAt: toIso(lastRow[0]?.lastAt),
-    },
-    series,
-    resources,
-    methods,
+    period,
+    resource,
+    generatedAt: new Date(now).toISOString(),
+    current: d.totals,
+    previous,
+    series: d.series,
+    resources: resourceRows,
+    failures,
+    failureTotal: d.totals.error,
+    statuses: codeRows.statuses,
+    methods: codeRows.methods,
+    heatmap: heat,
+    latency: lat,
+    lastActivityAt: lastAt,
   };
 }

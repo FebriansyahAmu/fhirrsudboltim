@@ -1,47 +1,30 @@
-import AnalyticsDashboard from "@/app/components/analytics/AnalyticsDashboard";
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import { getSession } from "@/app/lib/session";
-import {
-  getAnalytics,
-  getNotesSummary,
-  type AnalyticsData,
-  type NotesSummary,
-} from "@/app/lib/dal/analytics.dal";
+import { getAnalyticsData, getNotesSummary } from "@/app/lib/dal/analytics.dal";
+import { AnalyticsView } from "@/app/components/analytics/AnalyticsView";
+import { normalizeAnalyticsPeriod, normalizeResource } from "@/app/components/analytics/filters";
 
-const EMPTY: AnalyticsData = {
-  rangeDays: 30,
-  generatedAt: new Date(0).toISOString(),
-  totals: {
-    total: 0,
-    success: 0,
-    error: 0,
-    successRate: 0,
-    avgMs: null,
-    windowTotal: 0,
-    prevWindowTotal: 0,
-    growthPct: null,
-    activeResources: 0,
-    lastActivityAt: null,
-  },
-  series: [],
-  resources: [],
-  methods: [],
-};
+export const metadata: Metadata = { title: "Analitik" };
 
-const EMPTY_NOTES: NotesSummary = {
-  total: 0,
-  byMark: { merah: 0, kuning: 0, hijau: 0, biru: 0, tanpa: 0 },
-  byModule: [],
-};
+interface PageProps {
+  searchParams: Promise<{ periode?: string | string[]; resource?: string | string[] }>;
+}
 
-export default async function AnalyticsPage() {
+export default async function AnalyticsPage({ searchParams }: PageProps) {
+  // Layout (app) sudah me-redirect bila tanpa sesi; di sini butuh userId.
   const session = await getSession();
-  const [data, notes] = session
-    ? await Promise.all([getAnalytics(session.userId, 30), getNotesSummary()])
-    : [EMPTY, EMPTY_NOTES];
+  if (!session) redirect("/");
 
-  return (
-    <>
-      <AnalyticsDashboard initial={data} notes={notes} />
-    </>
-  );
+  const sp = await searchParams;
+  const period = normalizeAnalyticsPeriod(sp.periode);
+  const resource = normalizeResource(sp.resource);
+
+  const [data, notes] = await Promise.all([
+    getAnalyticsData(session.userId, period, resource),
+    // Ringkasan catatan bersifat pelengkap: gagal dibaca tidak menggagalkan halaman.
+    getNotesSummary().catch(() => null),
+  ]);
+
+  return <AnalyticsView data={data} notes={notes} />;
 }

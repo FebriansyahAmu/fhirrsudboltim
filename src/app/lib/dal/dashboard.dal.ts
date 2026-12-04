@@ -18,54 +18,20 @@ import { parseIssueMessage } from "@/app/components/dashboard/issue";
 import type {
   ActivityRow,
   DashboardData,
-  FailureCause,
-  PeriodTotals,
   ResourceRow,
   SeriesPoint,
 } from "@/app/components/dashboard/types";
+import {
+  iso,
+  lastActivityAt,
+  num,
+  toTotals,
+  topFailures,
+  totalsBetween,
+  type TotalsRow,
+} from "./delivery-agg";
 
-// LIMIT ditulis literal di SQL (5 penyebab gagal, 20 aktivitas): placeholder untuk
-// LIMIT tidak andal di semua driver MySQL.
-
-function num(v: unknown): number {
-  if (v == null) return 0;
-  if (typeof v === "bigint") return Number(v);
-  if (typeof v === "number") return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function numOrNull(v: unknown): number | null {
-  return v == null ? null : num(v);
-}
-
-function iso(v: unknown): string | null {
-  if (!v) return null;
-  const d = v instanceof Date ? v : new Date(String(v));
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
-
-type TotalsRow = { total: unknown; success: unknown; error: unknown; avgMs: unknown };
-
-function toTotals(r: TotalsRow | undefined): PeriodTotals {
-  return {
-    total: num(r?.total),
-    success: num(r?.success),
-    error: num(r?.error),
-    avgMs: numOrNull(r?.avgMs),
-  };
-}
-
-async function totals(userId: string, from: Date, to: Date): Promise<PeriodTotals> {
-  const rows = await prisma.$queryRaw<TotalsRow[]>`
-    SELECT CAST(COUNT(*) AS SIGNED)                AS total,
-           CAST(SUM(status = 'success') AS SIGNED) AS success,
-           CAST(SUM(status = 'error') AS SIGNED)   AS error,
-           CAST(ROUND(AVG(time_ms)) AS SIGNED)     AS avgMs
-      FROM delivery_logs
-     WHERE user_id = ${userId} AND sent_at >= ${from} AND sent_at < ${to}`;
-  return toTotals(rows[0]);
-}
+// LIMIT 20 aktivitas ditulis literal: placeholder LIMIT tidak andal di semua driver MySQL.
 
 async function series(userId: string, period: Period, w: Window, now: number): Promise<SeriesPoint[]> {
   type Row = TotalsRow & { k: string };
@@ -97,44 +63,6 @@ async function resources(userId: string, w: Window): Promise<ResourceRow[]> {
      GROUP BY resource_type
      ORDER BY total DESC`;
   return rows.map((r) => ({ resourceType: String(r.resource_type), ...toTotals(r) }));
-}
-
-// Pesan issue[0] OperationOutcome; fallback ke diagnostics.
-async function failures(userId: string, w: Window): Promise<FailureCause[]> {
-  type Row = {
-    resource_type: string;
-    status_code: unknown;
-    code: string | null;
-    msg: string | null;
-    total: unknown;
-    lastAt: unknown;
-  };
-  const rows = await prisma.$queryRaw<Row[]>`
-    SELECT resource_type, status_code,
-           JSON_UNQUOTE(JSON_EXTRACT(response, '$.issue[0].code')) AS code,
-           COALESCE(JSON_UNQUOTE(JSON_EXTRACT(response, '$.issue[0].details.text')),
-                    JSON_UNQUOTE(JSON_EXTRACT(response, '$.issue[0].diagnostics'))) AS msg,
-           CAST(COUNT(*) AS SIGNED) AS total,
-           MAX(sent_at)             AS lastAt
-      FROM delivery_logs
-     WHERE user_id = ${userId} AND status = 'error'
-       AND sent_at >= ${w.start} AND sent_at < ${w.end}
-     GROUP BY resource_type, status_code, code, msg
-     ORDER BY total DESC
-     LIMIT 5`;
-  return rows.map((r) => {
-    const statusCode = num(r.status_code);
-    const { message, rule } = parseIssueMessage(r.msg);
-    return {
-      resourceType: String(r.resource_type),
-      statusCode,
-      code: r.code && r.code !== "null" ? r.code : null,
-      message: message ?? `HTTP ${statusCode} tanpa pesan OperationOutcome`,
-      rule,
-      total: num(r.total),
-      lastAt: iso(r.lastAt) ?? new Date(0).toISOString(),
-    };
-  });
 }
 
 async function activity(userId: string, w: Window): Promise<ActivityRow[]> {
@@ -179,15 +107,6 @@ async function activity(userId: string, w: Window): Promise<ActivityRow[]> {
   });
 }
 
-async function lastActivity(userId: string): Promise<string | null> {
-  const row = await prisma.delivery_logs.findFirst({
-    where: { user_id: userId },
-    orderBy: { sent_at: "desc" },
-    select: { sent_at: true },
-  });
-  return row ? row.sent_at.toISOString() : null;
-}
-
 /** Seluruh data dashboard untuk satu user & periode (kueri paralel, DB kita). */
 export async function getDashboardData(userId: string, period: Period): Promise<DashboardData> {
   const now = Date.now();
@@ -195,13 +114,13 @@ export async function getDashboardData(userId: string, period: Period): Promise<
 
   const [current, previous, seriesPoints, resourceRows, failureRows, activityRows, lastAt] =
     await Promise.all([
-      totals(userId, w.start, w.end),
-      totals(userId, w.prevStart, w.prevEnd),
+      totalsBetween(userId, w.start, w.end),
+      totalsBetween(userId, w.prevStart, w.prevEnd),
       series(userId, period, w, now),
       resources(userId, w),
-      failures(userId, w),
+      topFailures(userId, w.start, w.end, 5),
       activity(userId, w),
-      lastActivity(userId),
+      lastActivityAt(userId),
     ]);
 
   return {

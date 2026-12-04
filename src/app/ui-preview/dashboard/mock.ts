@@ -16,7 +16,7 @@ import type {
 } from "@/app/components/dashboard/types";
 
 /** mulberry32: PRNG kecil & deterministik. */
-function rng(seed: number) {
+export function rng(seed: number) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -30,7 +30,7 @@ function rng(seed: number) {
 const SEED: Record<Period, number> = { "hari-ini": 11, "7-hari": 7, "30-hari": 30 };
 
 /** Porsi kiriman per resource (jumlah = 1). */
-const MIX: [string, number, number][] = [
+export const MIX: [string, number, number][] = [
   // resource, porsi, rasio gagal
   ["Observation", 0.34, 0.11],
   ["Encounter", 0.18, 0.02],
@@ -43,7 +43,7 @@ const MIX: [string, number, number][] = [
   ["AllergyIntolerance", 0.02, 0.04],
 ];
 
-const FAILURES: Omit<FailureCause, "total" | "lastAt">[] = [
+export const FAILURES: Omit<FailureCause, "total" | "lastAt">[] = [
   {
     resourceType: "Observation",
     statusCode: 400,
