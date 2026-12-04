@@ -27,6 +27,9 @@
 # internal docs (analisis SIMGOS, gap analysis, dll — tidak dipublikasikan)
 /docs/
 
+# cache npm lokal (npm config cache diarahkan ke folder proyek)
+/.codenpm/
+
 # debug
 npm-debug.log*
 yarn-debug.log*
