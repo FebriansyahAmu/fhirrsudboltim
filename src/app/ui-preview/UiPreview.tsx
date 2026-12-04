@@ -88,6 +88,11 @@ import { StatCard } from "@/app/components/common/StatCard";
 import { StatusBadge, type SyncStatus } from "@/app/components/common/StatusBadge";
 import { MarkBadge, MARKS } from "@/app/components/common/MarkBadge";
 import { CopyButton } from "@/app/components/common/CopyButton";
+import { RecentActivityCard } from "@/app/components/dashboard/RecentActivityCard";
+import { ModuleSection } from "@/app/components/dashboard/ModuleSection";
+import { SplitBar } from "@/app/components/dashboard/SplitBar";
+import { FHIR_MODULES, MODULE_GROUP_DESC } from "@/app/lib/constants/modules";
+import type { RecentLog } from "@/app/lib/dal/fhir.dal";
 
 /** Token warna + kontras terhitung (palet Tailwind v4, lihat globals.css). */
 const SWATCHES: { name: string; bg: string; fg: string; ratio: string }[] = [
@@ -111,6 +116,16 @@ const STATUSES: SyncStatus[] = [
   "queued",
   "sending",
   "failed",
+];
+
+/** Data tiruan untuk pratinjau dashboard (Fase 3). */
+const MOCK_LOGS: RecentLog[] = [
+  { id: "1", method: "POST", resource_type: "Encounter", status_code: 201, status: "success", time_ms: 412, sent_at: new Date("2026-12-04T02:10:00Z") },
+  { id: "2", method: "POST", resource_type: "Observation", status_code: 400, status: "error", time_ms: 238, sent_at: new Date("2026-12-04T01:55:00Z") },
+  { id: "3", method: "PUT", resource_type: "Condition", status_code: 200, status: "success", time_ms: 1240, sent_at: new Date("2026-12-03T23:40:00Z") },
+  { id: "4", method: "GET", resource_type: "Practitioner", status_code: 200, status: "success", time_ms: 96, sent_at: new Date("2026-12-03T09:12:00Z") },
+  { id: "5", method: "POST", resource_type: "QuestionnaireResponse", status_code: 201, status: "success", time_ms: 530, sent_at: new Date("2026-12-02T07:30:00Z") },
+  { id: "6", method: "PATCH", resource_type: "Bundle", status_code: 422, status: "error", time_ms: 310, sent_at: new Date("2026-11-20T04:00:00Z") },
 ];
 
 const ROWS = [
@@ -433,6 +448,34 @@ export default function UiPreview() {
             </Card>
           </TabsContent>
         </Tabs>
+      </Section>
+
+      <Section title="Dashboard" description="Fase 3: bar proporsi, aktivitas terakhir (bertumpuk saat kartu < 36rem), dan kartu modul. Data tiruan.">
+        <div className="@container/dash space-y-6">
+          <div className="grid gap-3 @xl/dash:grid-cols-2">
+            <StatCard
+              label="Total kiriman"
+              value={48213}
+              icon={SendIcon}
+              tone="primary"
+              hint={
+                <div className="space-y-2">
+                  <SplitBar success={47310} failed={903} total={48213} />
+                  <p>Terakhir 5 menit yang lalu</p>
+                </div>
+              }
+            />
+          </div>
+          <RecentActivityCard logs={MOCK_LOGS} avgResponseMs={412} lastActivityAt={MOCK_LOGS[0].sent_at} />
+          <RecentActivityCard logs={[]} avgResponseMs={null} lastActivityAt={null} />
+          <ModuleSection
+            id="pratinjau-prasyarat"
+            title="Prasyarat"
+            description={MODULE_GROUP_DESC["Resources - Prerequisites"]}
+            modules={FHIR_MODULES.filter((m) => m.group === "Resources - Prerequisites" || m.name === "AllergyIntolerance")}
+            headingLevel="h3"
+          />
+        </div>
       </Section>
 
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
