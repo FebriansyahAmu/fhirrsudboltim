@@ -274,6 +274,15 @@ export const MODULE_GROUP_LABEL: Record<(typeof MODULE_GROUPS)[number], string> 
   Utilitas: "Utilitas",
 };
 
+/** Penjelasan singkat tiap grup (kepala seksi di dashboard). */
+export const MODULE_GROUP_DESC: Record<(typeof MODULE_GROUPS)[number], string> = {
+  "Resources - Prerequisites":
+    "Data master yang perlu tersedia sebelum resource klinis dikirim.",
+  Klinis: "Kunjungan, diagnosis, tindakan, observasi, dan rangkuman perawatan.",
+  "Obat & Diagnosa": "Definisi obat, resep, penyerahan, alergi, dan laporan diagnostik.",
+  Utilitas: "Alat bantu berkas DICOM untuk pemeriksaan radiologi.",
+};
+
 export const METHOD_CONFIG = {
   GET: { label: "Ambil data", color: "blue" },
   POST: { label: "Buat baru", color: "emerald" },
