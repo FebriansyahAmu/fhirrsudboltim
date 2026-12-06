@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRightIcon, ChevronDownIcon, CircleCheckIcon, CircleXIcon } from "lucide-react";
 import { CopyButton } from "@/app/components/common/CopyButton";
+import { OutcomeIssueItem as IssueItem } from "@/app/components/common/OutcomeIssueList";
 import { MethodBadge } from "@/app/components/common/MethodBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -232,33 +233,5 @@ function Issues({ detail, fallback }: { detail: Detail; fallback: ActivityRow })
         <IssueItem key={i} issue={issue} />
       ))}
     </ol>
-  );
-}
-
-function IssueItem({ issue }: { issue: OutcomeIssue }) {
-  return (
-    <li className="space-y-1.5 rounded-lg border border-destructive/20 bg-danger-muted/60 p-3">
-      <p className="text-sm/5 text-pretty">{issue.message ?? "Tanpa pesan"}</p>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {issue.severity && (
-          <Badge variant="outline" className="border-current/20 text-destructive">
-            {issue.severity}
-          </Badge>
-        )}
-        {issue.code && (
-          <Badge variant="outline" className="font-mono text-[11px] text-muted-foreground">
-            {issue.code}
-          </Badge>
-        )}
-        {issue.rule && (
-          <Badge variant="outline" className="font-mono text-[11px] text-muted-foreground">
-            Aturan {issue.rule}
-          </Badge>
-        )}
-      </div>
-      {issue.expression.length > 0 && (
-        <p className="font-mono text-xs break-all text-muted-foreground">{issue.expression.join(", ")}</p>
-      )}
-    </li>
   );
 }

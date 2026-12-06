@@ -3,7 +3,9 @@
 // Zona waktu ditetapkan ke Asia/Makassar (WITA, tanpa DST) agar jam yang tampil
 // sama di dev (Windows WITA) maupun di container Docker (UTC).
 
-export const APP_TIME_ZONE = "Asia/Makassar";
+import { APP_TIME_ZONE } from "@/app/lib/datetime-wita";
+
+export { APP_TIME_ZONE };
 
 const number = new Intl.NumberFormat("id-ID");
 const compact = new Intl.NumberFormat("id-ID", {

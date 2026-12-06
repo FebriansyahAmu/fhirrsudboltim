@@ -46,9 +46,8 @@ export function AnalyticsToolbar({ generatedAt, options }: AnalyticsToolbarProps
       <div className="flex flex-wrap items-center gap-2">
         <ToggleGroup
           type="single"
-          variant="outline"
+          variant="segmented"
           size="sm"
-          spacing={0}
           value={period}
           onValueChange={(v) => isAnalyticsPeriod(v) && apply({ period: v })}
           aria-label="Periode data"
@@ -57,7 +56,7 @@ export function AnalyticsToolbar({ generatedAt, options }: AnalyticsToolbarProps
             <ToggleGroupItem
               key={p}
               value={p}
-              className="px-3 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground forced-colors:data-[state=on]:underline"
+              className="px-3"
             >
               {ANALYTICS_PERIOD_META[p].label}
             </ToggleGroupItem>
@@ -71,7 +70,7 @@ export function AnalyticsToolbar({ generatedAt, options }: AnalyticsToolbarProps
           <SelectTrigger
             size="sm"
             aria-label="Saring resource"
-            className={cn("min-w-40", resource && "border-primary/40 bg-accent/60 text-accent-foreground")}
+            className={cn("min-w-40", resource && "bg-accent text-accent-foreground hover:bg-accent/70")}
           >
             {/* Teks pemicu sengaja tanpa angka jumlah yang ada di tiap pilihan. */}
             <SelectValue>{resource ?? "Semua resource"}</SelectValue>

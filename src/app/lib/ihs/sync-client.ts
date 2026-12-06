@@ -1,0 +1,219 @@
+// Klien sinkron SIMGOS → Satu Sehat (dipakai di browser).
+// Tipe respons `/api/ihs/[module]`, aturan antrian, dan pengiriman satu baris.
+// Diporting apa adanya dari ModuleSyncPanel agar perilaku kirim identik.
+
+export type SyncFilter = "semua" | "terkirim" | "belum" | "siap";
+
+/**
+ * Batch kirim berurutan (Auto Kirim, re-PUT LAB, re-PUT Encounter): jeda
+ * `pauseSecs` detik setiap `size` entri. Selaras RATE_LIMITS.sync di server
+ * (120/menit per jalur) → satu batch penuh muat tanpa 429.
+ */
+export const SYNC_BATCH = { size: 100, pauseSecs: 50 } as const;
+
+/** Ukuran halaman daftar (sama dengan PAGE_SIZE di route `/api/ihs/[module]`). */
+export const SYNC_PAGE_SIZE = 10;
+
+export interface SummaryCounts {
+  total: number;
+  terkirim: number;
+  belum: number;
+  siap: number;
+  menunggu: number;
+}
+
+export interface SyncCell {
+  label: string;
+  value: string | null;
+  type: string;
+}
+
+export interface SyncRow {
+  key: string;
+  sent: boolean;
+  ready: boolean;
+  attempted: boolean;
+  waitingRef: boolean;
+  waitingFor?: string[];
+  satuSehatId: string | null;
+  reputDone?: boolean;
+  cells: SyncCell[];
+  hint?: { name?: string; nik?: string };
+}
+
+export interface NoteCounts {
+  total: number;
+  merah: number;
+  kuning: number;
+  hijau: number;
+  biru: number;
+}
+
+export interface RowNote {
+  mark: string | null;
+  note: string | null;
+  nik: string | null;
+  updatedAt: string;
+}
+
+export interface SyncListResponse {
+  module?: string;
+  resourceType?: string;
+  keyLabel: string;
+  searchLabel?: string;
+  columns: { label: string; type: string }[];
+  summary: SummaryCounts;
+  filter: SyncFilter;
+  page: number;
+  totalRows: number;
+  totalPages: number;
+  rows: SyncRow[];
+  createFromMaster?: boolean;
+  dependsOnLabel?: string | null;
+  dependsOnLabels?: string[];
+  detailBase?: string | null;
+  notes?: Record<string, RowNote>;
+  noteCounts?: NoteCounts;
+  noteFilter?: string;
+  /** Server menyembunyikan baris bercatatan (noted=exclude). */
+  hideNoted?: boolean;
+  /** Hitungan baris bercatatan yang disembunyikan; null bila tidak. */
+  notedHidden?: SummaryCounts | null;
+  supportsDate?: boolean;
+  dateFrom?: string | null;
+  dateTo?: string | null;
+}
+
+export interface PayloadResponse {
+  resourceType: string;
+  payload: unknown;
+  /** Field wajib yang kosong di sumber (hanya saat source=master). */
+  missing?: string[];
+  /** Field yang dilengkapi otomatis server-side (mis. Encounter.participant/DPJP). */
+  enriched?: string[];
+}
+
+/** Label ramah untuk field yang dilengkapi otomatis server-side (enriched). */
+export const ENRICHED_LABEL: Record<string, string> = {
+  subject: "Pasien (subject)",
+  patient: "Pasien (patient)",
+  participant: "DPJP (participant)",
+  encounter: "Encounter (ranap)",
+};
+
+/** Jumlah baris untuk filter aktif (cermin countForFilter di server). */
+export function countForFilter(c: SummaryCounts | null | undefined, f: SyncFilter): number {
+  if (!c) return 0;
+  if (f === "terkirim") return c.terkirim;
+  if (f === "belum") return c.belum;
+  if (f === "siap") return c.siap;
+  return c.total;
+}
+
+/** Jumlah baris BELUM terkirim yang ikut filter aktif (untuk "dilewati"). */
+export function unsentForFilter(c: SummaryCounts | null | undefined, f: SyncFilter): number {
+  if (!c || f === "terkirim") return 0;
+  return f === "siap" ? c.siap : c.belum;
+}
+
+/**
+ * Baris boleh masuk Kirim Antrian: belum terkirim, tidak menunggu referensi
+ * (mis. "Menunggu Encounter"), dan tidak bercatatan (warna apa pun, termasuk
+ * kuning otomatis dari kiriman gagal sebelumnya).
+ */
+export function isQueueEligible(row: SyncRow, notes: Record<string, RowNote>): boolean {
+  return !row.sent && !row.waitingRef && !notes[row.key];
+}
+
+export interface ListQuery {
+  filter: SyncFilter;
+  page: number;
+  /** Filter catatan: "" | "ada" | merah | kuning | hijau | biru. */
+  note: string;
+  from: string | null;
+  to: string | null;
+  hideNoted: boolean;
+}
+
+export function listUrl(module: string, q: ListQuery): string {
+  const sp = new URLSearchParams({ filter: q.filter, page: String(q.page) });
+  if (q.note) sp.set("note", q.note);
+  if (q.from) sp.set("from", q.from);
+  if (q.to) sp.set("to", q.to);
+  if (q.hideNoted) sp.set("noted", "exclude");
+  return `/api/ihs/${encodeURIComponent(module)}?${sp}`;
+}
+
+export type SendOutcome = "ok" | "fail" | "stopped";
+
+interface SendRowOptions {
+  shouldStop: () => boolean;
+  /**
+   * Dipanggil saat respons 429. Kembalikan true untuk mengulang baris yang
+   * sama (setelah menunggu), false bila dihentikan. Tanpa backoff: 429 = gagal.
+   */
+  backoff?: (res: Response) => Promise<boolean>;
+}
+
+/**
+ * Kirim satu baris: rakit payload dari SIMGOS (GET, read-only), lalu POST ke
+ * Satu Sehat lewat proxy. `module` + `key` diteruskan agar server bisa
+ * write-back id/subject/encounter ke baris staging yang tepat.
+ */
+export async function sendRow(
+  module: string,
+  key: string,
+  { shouldStop, backoff }: SendRowOptions,
+): Promise<SendOutcome> {
+  for (;;) {
+    if (shouldStop()) return "stopped";
+
+    let pres: Response;
+    try {
+      pres = await fetch(`/api/ihs/${encodeURIComponent(module)}/${encodeURIComponent(key)}`, {
+        credentials: "same-origin",
+      });
+    } catch {
+      return "fail";
+    }
+    if (pres.status === 429 && backoff) {
+      if (!(await backoff(pres))) return "stopped";
+      continue;
+    }
+    let pjson: { resourceType?: string; payload?: unknown };
+    try {
+      pjson = await pres.json();
+    } catch {
+      return "fail";
+    }
+    if (!pres.ok || !pjson.resourceType) return "fail";
+
+    let sres: Response;
+    try {
+      sres = await fetch(
+        `/api/fhir/${encodeURIComponent(pjson.resourceType)}?module=${encodeURIComponent(module)}&key=${encodeURIComponent(key)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify(pjson.payload),
+        },
+      );
+    } catch {
+      return "fail";
+    }
+    if (sres.status === 429 && backoff) {
+      if (!(await backoff(sres))) return "stopped";
+      continue;
+    }
+    await sres.text().catch(() => null);
+    return sres.ok ? "ok" : "fail";
+  }
+}
+
+/** Detik tunggu dari header Retry-After (default 60, maks 120) + buffer 1 dtk. */
+export function retryAfterSecs(res: Response): number {
+  const raw = Number(res.headers.get("Retry-After"));
+  const secs = Number.isFinite(raw) && raw > 0 ? Math.ceil(raw) : 60;
+  return Math.min(secs, 120) + 1;
+}

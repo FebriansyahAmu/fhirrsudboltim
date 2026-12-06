@@ -1,149 +1,102 @@
 "use client";
 
-import { useForm, type Resolver } from "react-hook-form";
-import { yupResolver } from "@hookform/resolvers/yup";
-import type {
-  CarePlanFormValues,
-  CarePlanGetValues,
-} from "@/app/lib/schemas/careplan.schemas";
+import { useEffect, useRef, useState } from "react";
 import {
-  carePlanFormSchema,
-  carePlanGetSchema,
-} from "@/app/lib/schemas/careplan.schemas";
+  BanIcon,
+  CircleCheckIcon,
+  CircleDotIcon,
+  CirclePauseIcon,
+  FilePenLineIcon,
+  ListIcon,
+} from "lucide-react";
+import { Controller, useForm, type Resolver } from "react-hook-form";
+import { yupResolver } from "@hookform/resolvers/yup";
+import type { CarePlanFormValues, CarePlanGetValues } from "@/app/lib/schemas/careplan.schemas";
+import { carePlanFormSchema, carePlanGetSchema } from "@/app/lib/schemas/careplan.schemas";
 import type { CarePlanPayload } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
-import { useEffect, useState } from "react";
+import { nowWallClock, wallClockToIso } from "@/app/lib/datetime-wita";
 import { safeJsonParse, safeJsonStringify } from "@/app/lib/utils/security";
+import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
+import { DateTimeField } from "@/app/components/modules/form/DateTimeField";
+import { FormField } from "@/app/components/modules/form/FormField";
+import { FormSection } from "@/app/components/modules/form/FormSection";
+import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
+import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
+import { RefInput } from "@/app/components/modules/form/RefInput";
+import { SubmitBar } from "@/app/components/modules/form/SubmitBar";
+import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/form/types";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 
-/** Payload yang di-autofill dari panel SIMGOS (Raw JSON). */
-type AutofillRaw = { json: string; nonce: number } | null;
+const ENDPOINT = "/CarePlan";
 
-interface CarePlanFormProps {
-  method: HttpMethod;
-  onSubmit: (params: {
-    payload?: CarePlanPayload;
-    resourceId?: string;
-    queryParams?: Record<string, string | undefined>;
-  }) => void;
-  loading: boolean;
-  /** Bila di-set (nonce berubah), form beralih ke Raw JSON & terisi payload. */
-  autofillRaw?: AutofillRaw;
-}
+type Status = CarePlanFormValues["status"];
+type Intent = CarePlanFormValues["intent"];
 
-// ─────────────────────────────────────────────
-// Field & Section UI
-// ─────────────────────────────────────────────
-interface FieldProps {
-  label: string;
-  required?: boolean;
-  hint?: string;
-  error?: string;
-  children: React.ReactNode;
-}
+const STATUS_OPTIONS: readonly ChoiceOption<Status>[] = [
+  { value: "active", label: "Aktif", icon: CircleDotIcon },
+  { value: "draft", label: "Rancangan", icon: FilePenLineIcon },
+  { value: "on-hold", label: "Ditunda", icon: CirclePauseIcon },
+  { value: "completed", label: "Selesai", icon: CircleCheckIcon },
+  { value: "revoked", label: "Dibatalkan", icon: BanIcon },
+];
 
-function Field({ label, required, hint, error, children }: FieldProps) {
-  return (
-    <div className="space-y-1.5">
-      <label className="flex items-baseline gap-1.5 text-[12px] font-semibold text-slate-600">
-        {label}
-        {required && (
-          <span className="text-red-400 font-bold" aria-hidden="true">
-            *
-          </span>
-        )}
-        {hint && (
-          <span className="text-slate-400 font-normal text-[11px]">
-            — {hint}
-          </span>
-        )}
-      </label>
-      {children}
-      {error && (
-        <p
-          className="flex items-center gap-1 text-[11px] text-red-600"
-          role="alert"
-        >
-          <svg
-            width="11"
-            height="11"
-            viewBox="0 0 11 11"
-            fill="none"
-            className="shrink-0"
-          >
-            <circle
-              cx="5.5"
-              cy="5.5"
-              r="4.5"
-              stroke="currentColor"
-              strokeWidth="1.2"
-            />
-            <path
-              d="M5.5 3.5V5.8"
-              stroke="currentColor"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-            />
-            <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-          </svg>
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
+const STATUS_HINT: Record<Status, string> = {
+  active: "active — rencana sedang berjalan",
+  draft: "draft — masih rancangan, belum berlaku",
+  "on-hold": "on-hold — ditunda sementara",
+  completed: "completed — rencana sudah tuntas",
+  revoked: "revoked — dibatalkan sebelum tuntas",
+};
 
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <div className="h-px flex-1 bg-slate-100" />
-        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest whitespace-nowrap">
-          {title}
-        </span>
-        <div className="h-px flex-1 bg-slate-100" />
-      </div>
-      {children}
-    </div>
-  );
-}
+const INTENT_OPTIONS: readonly ChoiceOption<Intent>[] = [
+  { value: "plan", label: "Rencana" },
+  { value: "proposal", label: "Usulan" },
+  { value: "order", label: "Perintah" },
+  { value: "option", label: "Opsi" },
+];
 
-const inputCls =
-  "w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-400/40 focus:border-teal-400 transition-all duration-150";
+const INTENT_HINT: Record<Intent, string> = {
+  plan: "plan — rencana yang akan dijalankan",
+  proposal: "proposal — usulan, belum diputuskan",
+  order: "order — perintah yang harus dijalankan",
+  option: "option — salah satu pilihan rencana",
+};
 
-const inputErrCls =
-  "w-full bg-white border border-red-300 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-red-300/40 focus:border-red-400 transition-all duration-150";
+const GET_STATUS_OPTIONS: readonly ChoiceOption<"" | Status>[] = [
+  { value: "", label: "Semua", icon: ListIcon },
+  ...STATUS_OPTIONS,
+];
 
-function getInputCls(hasError: boolean) {
-  return hasError ? inputErrCls : inputCls;
-}
+// Atribut untuk input ID/kode: jangan dikoreksi/dikapitalisasi otomatis.
+const ID_INPUT = {
+  autoComplete: "off",
+  autoCorrect: "off",
+  autoCapitalize: "off",
+  spellCheck: false,
+} as const;
+
+const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
 
 // ─────────────────────────────────────────────
-// GET Form
+// GET
 // ─────────────────────────────────────────────
 function GetForm({
   onSubmit,
   loading,
 }: {
-  onSubmit: (params: {
-    queryParams: Record<string, string | undefined>;
-    resourceId?: string;
-  }) => void;
+  onSubmit: (params: { queryParams: Record<string, string | undefined>; resourceId?: string }) => void;
   loading: boolean;
 }) {
   const {
     register,
+    control,
     handleSubmit,
     formState: { errors },
   } = useForm<CarePlanGetValues>({
-    resolver: yupResolver(
-      carePlanGetSchema,
-    ) as unknown as Resolver<CarePlanGetValues>,
+    resolver: yupResolver(carePlanGetSchema) as unknown as Resolver<CarePlanGetValues>,
+    defaultValues: { carePlanId: "", status: "", patientId: "" },
   });
 
   const onValid = (data: CarePlanGetValues) => {
@@ -157,53 +110,43 @@ function GetForm({
   };
 
   return (
-    <form onSubmit={handleSubmit(onValid)} noValidate className="space-y-4">
-      <Section title="Parameter Pencarian">
-        <Field
-          label="ID CarePlan"
-          hint="Opsional — kosongkan untuk semua"
-          error={errors.carePlanId?.message}
-        >
-          <input
-            {...register("carePlanId")}
-            type="text"
-            placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-            className={`${getInputCls(!!errors.carePlanId)} font-mono`}
-            autoComplete="off"
-          />
-        </Field>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Status" error={errors.status?.message}>
-            <select
-              {...register("status")}
-              className={getInputCls(!!errors.status)}
-            >
-              <option value="">Semua status</option>
-              <option value="active">Active</option>
-              <option value="draft">Draft</option>
-              <option value="completed">Completed</option>
-              <option value="on-hold">On Hold</option>
-              <option value="revoked">Revoked</option>
-            </select>
-          </Field>
-          <Field label="Patient ID" error={errors.patientId?.message}>
-            <input
-              {...register("patientId")}
-              type="text"
-              placeholder="UUID pasien"
-              className={`${getInputCls(!!errors.patientId)} font-mono`}
-              autoComplete="off"
-            />
-          </Field>
-        </div>
-      </Section>
-      <SubmitButton method="GET" loading={loading} />
+    <search aria-label="Cari CarePlan" className="block">
+    <form onSubmit={handleSubmit(onValid)} noValidate className="@container/form space-y-5">
+      <FormSection title="Parameter pencarian" description="Isi ID untuk mengambil satu CarePlan, atau saring dengan status & pasien.">
+        <FormField label="ID CarePlan" hint="Opsional — kosongkan untuk mencari" error={errors.carePlanId?.message}>
+          {(a) => <Input {...a} {...ID_INPUT} {...register("carePlanId")} placeholder="UUID CarePlan" className="font-mono text-xs md:text-xs" />}
+        </FormField>
+        <Controller
+          control={control}
+          name="status"
+          render={({ field }) => (
+            <FormField label="Status" error={errors.status?.message}>
+              {(a) => (
+                <ChoiceField
+                  {...a}
+                  ref={field.ref}
+                  variant="pills"
+                  options={GET_STATUS_OPTIONS}
+                  value={field.value ?? ""}
+                  onChange={field.onChange}
+                  onBlur={field.onBlur}
+                />
+              )}
+            </FormField>
+          )}
+        />
+        <FormField label="Pasien" error={errors.patientId?.message}>
+          {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="UUID" />}
+        </FormField>
+      </FormSection>
+      <SubmitBar method="GET" endpoint={ENDPOINT} loading={loading} />
     </form>
+    </search>
   );
 }
 
 // ─────────────────────────────────────────────
-// POST/PUT/PATCH Form
+// POST / PUT / PATCH
 // ─────────────────────────────────────────────
 function MutationForm({
   method,
@@ -216,44 +159,50 @@ function MutationForm({
   loading: boolean;
   autofillRaw?: AutofillRaw;
 }) {
-  const [mode, setMode] = useState<"form" | "raw">("form");
+  const [mode, setMode] = useState<PayloadMode>("form");
   const [rawJson, setRawJson] = useState("");
+  const [rawId, setRawId] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
-
-  // Autofill dari panel SIMGOS → pindah ke Raw JSON & isi payload.
-  useEffect(() => {
-    if (autofillRaw && autofillRaw.json) {
-      setMode("raw");
-      setRawJson(autofillRaw.json);
-      setRawError(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autofillRaw?.nonce]);
-
+  const [rawIdError, setRawIdError] = useState<string | null>(null);
+  const rawRef = useRef<HTMLTextAreaElement>(null);
+  const rawIdRef = useRef<HTMLInputElement>(null);
   const needsId = method === "PUT" || method === "PATCH";
+
+  // Autofill dari panel SIMGOS → pindah ke JSON mentah & isi payload.
+  useEffect(() => {
+    if (!autofillRaw?.json) return;
+    setMode("raw");
+    setRawJson(autofillRaw.json);
+    setRawError(null);
+    setRawIdError(null);
+    const parsed = safeJsonParse(autofillRaw.json) as { id?: unknown } | null;
+    setRawId(parsed && typeof parsed.id === "string" ? parsed.id : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya saat nonce berganti
+  }, [autofillRaw?.nonce]);
 
   const {
     register,
+    control,
     handleSubmit,
     getValues,
-    formState: { errors },
+    setError,
+    setFocus,
+    formState: { errors, submitCount },
   } = useForm<CarePlanFormValues>({
-    resolver: yupResolver(
-      carePlanFormSchema,
-    ) as unknown as Resolver<CarePlanFormValues>,
+    resolver: yupResolver(carePlanFormSchema) as unknown as Resolver<CarePlanFormValues>,
     defaultValues: {
       title: "Perencanaan Pemulangan Pasien",
       status: "active",
       intent: "plan",
-      description:
-        "Pasien akan melakukan perawatan berkelanjutan. Rutin Cuci Darah setiap 1 bulan.",
+      description: "Pasien akan melakukan perawatan berkelanjutan. Rutin Cuci Darah setiap 1 bulan.",
       categoryCode: "736372004",
       categoryDisplay: "Discharge care plan",
       patientId: "",
       patientName: "",
       encounterId: "",
       practitionerId: "",
-      created: new Date().toISOString().slice(0, 16),
+      // Jam dinding WITA (bukan UTC) — dikonversi di buildPayload.
+      created: nowWallClock(),
       carePlanId: "",
     },
   });
@@ -275,16 +224,18 @@ function MutationForm({
         ],
       },
     ],
-    subject: {
-      reference: `Patient/${data.patientId}`,
-      display: data.patientName,
-    },
+    subject: { reference: `Patient/${data.patientId}`, display: data.patientName },
     encounter: { reference: `Encounter/${data.encounterId}` },
-    created: new Date(data.created).toISOString(),
+    created: wallClockToIso(data.created) ?? data.created,
     author: { reference: `Practitioner/${data.practitionerId}` },
   });
 
   const onValidForm = (data: CarePlanFormValues) => {
+    if (needsId && !data.carePlanId) {
+      setError("carePlanId", { message: `ID CarePlan wajib untuk ${method}` });
+      setFocus("carePlanId");
+      return;
+    }
     onSubmit({
       payload: buildPayload(data),
       resourceId: needsId ? data.carePlanId || undefined : undefined,
@@ -293,450 +244,207 @@ function MutationForm({
 
   const handleRawSubmit = () => {
     const parsed = safeJsonParse(rawJson);
-    if (!parsed) {
-      setRawError("JSON tidak valid. Periksa format payload Anda.");
+    if (parsed === null || typeof parsed !== "object") {
+      setRawError("JSON tidak valid. Periksa tanda kutip, koma, dan kurung.");
+      rawRef.current?.focus();
       return;
     }
     setRawError(null);
-    onSubmit({ payload: parsed as CarePlanPayload });
+    // PUT/PATCH butuh ID di URL: dari isian, atau dari `id` di payload.
+    const fromBody = !Array.isArray(parsed) && typeof (parsed as { id?: unknown }).id === "string"
+      ? ((parsed as { id: string }).id)
+      : "";
+    const id = rawId.trim() || fromBody;
+    if (needsId && !id) {
+      setRawIdError(`ID CarePlan wajib untuk ${method}`);
+      rawIdRef.current?.focus();
+      return;
+    }
+    setRawIdError(null);
+    onSubmit({ payload: parsed as CarePlanPayload, resourceId: needsId ? id : undefined });
   };
 
   const syncRaw = () => {
-    const values = getValues();
-    // Validasi form terlebih dahulu sebelum sync
-    setRawJson(safeJsonStringify(buildPayload(values)));
+    setRawJson(safeJsonStringify(buildPayload(getValues())));
+    setRawError(null);
   };
+
+  const errorCount = Object.keys(errors).length;
 
   return (
     <div className="space-y-4">
-      {/* Mode toggle */}
-      <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1 w-fit">
-        {(["form", "raw"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setMode(m)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              mode === m
-                ? "bg-white text-slate-800 shadow-sm"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            {m === "form" ? "🧩 Form" : "{ } Raw JSON"}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <PayloadModeToggle value={mode} onChange={setMode} />
+        {mode === "raw" && method === "PATCH" && (
+          <p className="text-xs text-muted-foreground">PATCH Satu Sehat memakai JSON Patch (array operasi).</p>
+        )}
       </div>
 
-      {/* Form mode */}
-      {mode === "form" && (
+      {mode === "form" ? (
+        <form onSubmit={handleSubmit(onValidForm)} noValidate className="@container/form space-y-5">
+          {needsId && (
+            <FormSection title="Identifikasi">
+              <FormField label="ID CarePlan" required hint={UUID_HINT} error={errors.carePlanId?.message}>
+                {(a) => (
+                  <Input {...a} {...ID_INPUT} {...register("carePlanId")} placeholder="UUID CarePlan" className="font-mono text-xs md:text-xs" />
+                )}
+              </FormField>
+            </FormSection>
+          )}
+
+          <FormSection title="Informasi dasar">
+            <FormField label="Judul" required error={errors.title?.message}>
+              {(a) => <Input {...a} {...register("title")} placeholder="Mis. Perencanaan Pemulangan Pasien" />}
+            </FormField>
+            <Controller
+              control={control}
+              name="status"
+              render={({ field }) => (
+                <FormField label="Status" required hint={STATUS_HINT[field.value]} error={errors.status?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      variant="pills"
+                      options={STATUS_OPTIONS}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
+              )}
+            />
+            <Controller
+              control={control}
+              name="intent"
+              render={({ field }) => (
+                <FormField label="Intent" required hint={INTENT_HINT[field.value]} error={errors.intent?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      options={INTENT_OPTIONS}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
+              )}
+            />
+            <Controller
+              control={control}
+              name="created"
+              render={({ field }) => (
+                <FormField label="Tanggal dibuat" required error={errors.created?.message} className="@md/form:max-w-72">
+                  {(a) => (
+                    <DateTimeField {...a} ref={field.ref} value={field.value} onChange={field.onChange} onBlur={field.onBlur} />
+                  )}
+                </FormField>
+              )}
+            />
+            <FormField label="Deskripsi" hint="Maks. 2.000 karakter" error={errors.description?.message}>
+              {(a) => (
+                <Textarea {...a} {...register("description")} rows={3} maxLength={2000} placeholder="Uraikan rencana perawatan…" className="min-h-20 resize-y" />
+              )}
+            </FormField>
+          </FormSection>
+
+          <FormSection title="Kategori (SNOMED CT)">
+            <div className="grid gap-3 @md/form:grid-cols-[10rem_1fr]">
+              <FormField label="Kode" required hint="6–18 digit" error={errors.categoryCode?.message}>
+                {(a) => (
+                  <Input {...a} {...ID_INPUT} {...register("categoryCode")} inputMode="numeric" placeholder="736372004" className="font-mono text-xs md:text-xs" />
+                )}
+              </FormField>
+              <FormField label="Tampilan" required error={errors.categoryDisplay?.message}>
+                {(a) => <Input {...a} {...register("categoryDisplay")} placeholder="Discharge care plan" />}
+              </FormField>
+            </div>
+          </FormSection>
+
+          <FormSection title="Referensi">
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField label="Pasien" required error={errors.patientId?.message}>
+                {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="ID IHS pasien" />}
+              </FormField>
+              <FormField label="Nama pasien" required error={errors.patientName?.message}>
+                {(a) => <Input {...a} {...register("patientName")} autoComplete="off" placeholder="Nama lengkap" />}
+              </FormField>
+            </div>
+            <FormField label="Kunjungan" required error={errors.encounterId?.message}>
+              {(a) => <RefInput {...a} prefix="Encounter/" {...register("encounterId")} placeholder="UUID Encounter" />}
+            </FormField>
+            <FormField label="Penyusun (author)" required error={errors.practitionerId?.message}>
+              {(a) => <RefInput {...a} prefix="Practitioner/" {...register("practitionerId")} placeholder="ID IHS tenaga kesehatan" />}
+            </FormField>
+          </FormSection>
+
+          <SubmitBar method={method} endpoint={needsId ? `${ENDPOINT}/{id}` : ENDPOINT} loading={loading}>
+            {submitCount > 0 && errorCount > 0 ? (
+              <span className="text-destructive">{errorCount} isian perlu diperbaiki</span>
+            ) : (
+              <>Kolom bertanda <span className="text-destructive">*</span> wajib diisi</>
+            )}
+          </SubmitBar>
+        </form>
+      ) : (
         <form
-          onSubmit={handleSubmit(onValidForm)}
           noValidate
           className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleRawSubmit();
+          }}
         >
-          {/* ID untuk PUT/PATCH */}
           {needsId && (
-            <Section title="Identifikasi">
-              <Field
-                label="ID CarePlan"
-                required
-                error={errors.carePlanId?.message}
-              >
-                <input
-                  {...register("carePlanId")}
-                  type="text"
-                  placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                  className={`${getInputCls(!!errors.carePlanId)} font-mono`}
-                  autoComplete="off"
+            <FormField
+              label="ID CarePlan"
+              required
+              hint="Diambil dari “id” di payload bila dikosongkan"
+              error={rawIdError ?? undefined}
+            >
+              {(a) => (
+                <Input
+                  {...a}
+                  {...ID_INPUT}
+                  ref={rawIdRef}
+                  value={rawId}
+                  onChange={(e) => {
+                    setRawId(e.target.value);
+                    setRawIdError(null);
+                  }}
+                  placeholder="UUID CarePlan"
+                  className="font-mono text-xs md:text-xs"
                 />
-              </Field>
-            </Section>
+              )}
+            </FormField>
           )}
-
-          <Section title="Informasi Dasar">
-            <Field
-              label="Judul CarePlan"
-              required
-              error={errors.title?.message}
-            >
-              <input
-                {...register("title")}
-                type="text"
-                placeholder="Contoh: Perencanaan Pemulangan Pasien"
-                className={getInputCls(!!errors.title)}
-              />
-            </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Status" required error={errors.status?.message}>
-                <select
-                  {...register("status")}
-                  className={getInputCls(!!errors.status)}
-                >
-                  <option value="active">Active</option>
-                  <option value="draft">Draft</option>
-                  <option value="completed">Completed</option>
-                  <option value="on-hold">On Hold</option>
-                  <option value="revoked">Revoked</option>
-                </select>
-              </Field>
-              <Field label="Intent" required error={errors.intent?.message}>
-                <select
-                  {...register("intent")}
-                  className={getInputCls(!!errors.intent)}
-                >
-                  <option value="plan">Plan</option>
-                  <option value="proposal">Proposal</option>
-                  <option value="order">Order</option>
-                  <option value="option">Option</option>
-                </select>
-              </Field>
-            </div>
-            <Field label="Deskripsi" error={errors.description?.message}>
-              <textarea
-                {...register("description")}
-                rows={3}
-                placeholder="Deskripsikan rencana perawatan..."
-                className={`${getInputCls(!!errors.description)} resize-none`}
-              />
-            </Field>
-            <Field
-              label="Tanggal Dibuat"
-              required
-              error={errors.created?.message}
-            >
-              <input
-                {...register("created")}
-                type="datetime-local"
-                className={getInputCls(!!errors.created)}
-              />
-            </Field>
-          </Section>
-
-          <Section title="Kategori SNOMED CT">
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Kode" required error={errors.categoryCode?.message}>
-                <input
-                  {...register("categoryCode")}
-                  type="text"
-                  placeholder="736372004"
-                  className={`${getInputCls(!!errors.categoryCode)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-              <Field
-                label="Display"
-                required
-                error={errors.categoryDisplay?.message}
-              >
-                <input
-                  {...register("categoryDisplay")}
-                  type="text"
-                  placeholder="Discharge care plan"
-                  className={getInputCls(!!errors.categoryDisplay)}
-                />
-              </Field>
-            </div>
-          </Section>
-
-          <Section title="Referensi">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Patient ID"
-                required
-                error={errors.patientId?.message}
-              >
-                <div className="flex">
-                  <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-xs text-slate-400 font-mono whitespace-nowrap text-[11px]">
-                    Patient/
-                  </span>
-                  <input
-                    {...register("patientId")}
-                    type="text"
-                    placeholder="UUID"
-                    className={`${getInputCls(!!errors.patientId)} rounded-l-none border-l-0 font-mono`}
-                    autoComplete="off"
-                  />
-                </div>
-                {errors.patientId && (
-                  <p
-                    className="text-[11px] text-red-600 flex items-center gap-1"
-                    role="alert"
-                  >
-                    <svg
-                      width="11"
-                      height="11"
-                      viewBox="0 0 11 11"
-                      fill="none"
-                      className="shrink-0"
-                    >
-                      <circle
-                        cx="5.5"
-                        cy="5.5"
-                        r="4.5"
-                        stroke="currentColor"
-                        strokeWidth="1.2"
-                      />
-                      <path
-                        d="M5.5 3.5V5.8"
-                        stroke="currentColor"
-                        strokeWidth="1.2"
-                        strokeLinecap="round"
-                      />
-                      <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-                    </svg>
-                    {errors.patientId.message}
-                  </p>
-                )}
-              </Field>
-              <Field
-                label="Nama Pasien"
-                required
-                error={errors.patientName?.message}
-              >
-                <input
-                  {...register("patientName")}
-                  type="text"
-                  placeholder="Nama lengkap pasien"
-                  className={getInputCls(!!errors.patientName)}
-                />
-              </Field>
-            </div>
-            <Field
-              label="Encounter ID"
-              required
-              error={errors.encounterId?.message}
-            >
-              <div className="flex">
-                <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-[11px] text-slate-400 font-mono whitespace-nowrap">
-                  Encounter/
-                </span>
-                <input
-                  {...register("encounterId")}
-                  type="text"
-                  placeholder="UUID"
-                  className={`${getInputCls(!!errors.encounterId)} rounded-l-none border-l-0 font-mono`}
-                  autoComplete="off"
-                />
-              </div>
-              {errors.encounterId && (
-                <p
-                  className="text-[11px] text-red-600 flex items-center gap-1"
-                  role="alert"
-                >
-                  <svg
-                    width="11"
-                    height="11"
-                    viewBox="0 0 11 11"
-                    fill="none"
-                    className="shrink-0"
-                  >
-                    <circle
-                      cx="5.5"
-                      cy="5.5"
-                      r="4.5"
-                      stroke="currentColor"
-                      strokeWidth="1.2"
-                    />
-                    <path
-                      d="M5.5 3.5V5.8"
-                      stroke="currentColor"
-                      strokeWidth="1.2"
-                      strokeLinecap="round"
-                    />
-                    <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-                  </svg>
-                  {errors.encounterId.message}
-                </p>
-              )}
-            </Field>
-            <Field
-              label="Practitioner ID"
-              required
-              error={errors.practitionerId?.message}
-            >
-              <div className="flex">
-                <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-[11px] text-slate-400 font-mono whitespace-nowrap">
-                  Practitioner/
-                </span>
-                <input
-                  {...register("practitionerId")}
-                  type="text"
-                  placeholder="UUID"
-                  className={`${getInputCls(!!errors.practitionerId)} rounded-l-none border-l-0 font-mono`}
-                  autoComplete="off"
-                />
-              </div>
-              {errors.practitionerId && (
-                <p
-                  className="text-[11px] text-red-600 flex items-center gap-1"
-                  role="alert"
-                >
-                  <svg
-                    width="11"
-                    height="11"
-                    viewBox="0 0 11 11"
-                    fill="none"
-                    className="shrink-0"
-                  >
-                    <circle
-                      cx="5.5"
-                      cy="5.5"
-                      r="4.5"
-                      stroke="currentColor"
-                      strokeWidth="1.2"
-                    />
-                    <path
-                      d="M5.5 3.5V5.8"
-                      stroke="currentColor"
-                      strokeWidth="1.2"
-                      strokeLinecap="round"
-                    />
-                    <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-                  </svg>
-                  {errors.practitionerId.message}
-                </p>
-              )}
-            </Field>
-          </Section>
-
-          <SubmitButton method={method} loading={loading} />
-        </form>
-      )}
-
-      {/* Raw JSON mode */}
-      {mode === "raw" && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium">
-              Raw JSON Payload
-            </span>
-            <button
-              type="button"
-              onClick={syncRaw}
-              className="text-[11px] text-teal-600 hover:text-teal-800 font-medium transition-colors"
-            >
-              ↩ Sync dari form
-            </button>
-          </div>
-          <textarea
+          <RawJsonEditor
+            ref={rawRef}
             value={rawJson}
-            onChange={(e) => {
-              setRawJson(e.target.value);
+            onChange={(v) => {
+              setRawJson(v);
               setRawError(null);
             }}
-            rows={16}
-            placeholder='{"resourceType": "CarePlan", ...}'
-            className={`w-full bg-slate-50 border rounded-xl px-4 py-3 text-xs font-mono text-slate-700 leading-relaxed resize-none focus:outline-none focus:ring-2 transition-all ${
-              rawError
-                ? "border-red-300 focus:ring-red-300/40 focus:border-red-400"
-                : "border-slate-200 focus:ring-teal-400/40 focus:border-teal-400"
-            }`}
-            spellCheck={false}
-            aria-label="Raw JSON payload"
+            error={rawError}
+            onSyncFromForm={syncRaw}
           />
-          {rawError && (
-            <p
-              className="text-[11px] text-red-600 flex items-center gap-1"
-              role="alert"
-            >
-              <svg width="11" height="11" viewBox="0 0 11 11" fill="none">
-                <circle
-                  cx="5.5"
-                  cy="5.5"
-                  r="4.5"
-                  stroke="currentColor"
-                  strokeWidth="1.2"
-                />
-                <path
-                  d="M5.5 3.5V5.8"
-                  stroke="currentColor"
-                  strokeWidth="1.2"
-                  strokeLinecap="round"
-                />
-                <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-              </svg>
-              {rawError}
-            </p>
-          )}
-          <button
-            type="button"
-            onClick={handleRawSubmit}
-            disabled={loading}
-            className={submitButtonCls(method, loading)}
-          >
-            {loading ? <LoadingSpinner /> : <>{method} /CarePlan</>}
-          </button>
-        </div>
+          <SubmitBar method={method} endpoint={needsId ? `${ENDPOINT}/{id}` : ENDPOINT} loading={loading} />
+        </form>
       )}
     </div>
   );
 }
 
 // ─────────────────────────────────────────────
-// Submit Button
+// Komponen utama
 // ─────────────────────────────────────────────
-function submitButtonCls(method: HttpMethod, loading: boolean) {
-  if (loading)
-    return "flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold bg-slate-100 text-slate-400 cursor-not-allowed";
-  const colors: Record<string, string> = {
-    GET: "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-200",
-    POST: "bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-200",
-    PUT: "bg-amber-600 hover:bg-amber-700 text-white shadow-sm shadow-amber-200",
-    PATCH:
-      "bg-violet-600 hover:bg-violet-700 text-white shadow-sm shadow-violet-200",
-  };
-  return `flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${colors[method] ?? "bg-slate-600 hover:bg-slate-700 text-white"}`;
-}
-
-function LoadingSpinner() {
-  return (
-    <>
-      <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-      <span>Mengirim...</span>
-    </>
-  );
-}
-
-function SubmitButton({
-  method,
-  loading,
-}: {
-  method: HttpMethod;
-  loading: boolean;
-}) {
-  return (
-    <button
-      type="submit"
-      disabled={loading}
-      className={submitButtonCls(method, loading)}
-    >
-      {loading ? (
-        <LoadingSpinner />
-      ) : (
-        <>
-          <span className="font-mono font-bold text-xs">{method}</span>
-          <span>/CarePlan</span>
-        </>
-      )}
-    </button>
-  );
-}
-
-// ─────────────────────────────────────────────
-// Komponen utama: CarePlanForm
-// ─────────────────────────────────────────────
-export default function CarePlanForm({
-  method,
-  onSubmit,
-  loading,
-  autofillRaw,
-}: CarePlanFormProps) {
+export default function CarePlanForm({ method, onSubmit, loading, autofillRaw }: ResourceFormProps<CarePlanPayload>) {
   if (method === "GET") {
-    return (
-      <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />
-    );
+    return <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />;
   }
-
   return (
     <MutationForm
       method={method}

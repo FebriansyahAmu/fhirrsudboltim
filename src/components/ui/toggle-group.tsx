@@ -23,7 +23,7 @@ function ToggleGroup({
   className,
   variant,
   size,
-  spacing = 2,
+  spacing: spacingProp,
   orientation = "horizontal",
   children,
   ...props
@@ -32,6 +32,8 @@ function ToggleGroup({
     spacing?: number
     orientation?: "horizontal" | "vertical"
   }) {
+  // Bersegmen: item berjarak 2px di dalam jalur; varian lain bawaan shadcn.
+  const spacing = spacingProp ?? (variant === "segmented" ? 0.5 : 2)
   return (
     <ToggleGroupPrimitive.Root
       data-slot="toggle-group"
@@ -41,7 +43,7 @@ function ToggleGroup({
       data-orientation={orientation}
       style={{ "--gap": spacing } as React.CSSProperties}
       className={cn(
-        "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-[size=sm]:rounded-[min(var(--radius-md),10px)] data-vertical:flex-col data-vertical:items-stretch",
+        "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-[size=sm]:rounded-[min(var(--radius-md),10px)] data-vertical:flex-col data-vertical:items-stretch data-[variant=segmented]:bg-muted data-[variant=segmented]:p-0.5",
         className
       )}
       {...props}

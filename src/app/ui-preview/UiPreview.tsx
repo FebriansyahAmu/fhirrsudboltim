@@ -277,7 +277,7 @@ export default function UiPreview() {
           <CardContent className="space-y-5">
             <ToggleGroup
               type="single"
-              variant="outline"
+              variant="segmented"
               size="sm"
               value={filter}
               onValueChange={(v) => v && setFilter(v)}
@@ -437,7 +437,7 @@ export default function UiPreview() {
         </Tabs>
       </Section>
 
-      <Section title="Dashboard & Analitik" description="Pratinjau lengkap dengan data tiruan ada di halaman tersendiri.">
+      <Section title="Pratinjau halaman" description="Pratinjau lengkap dengan data tiruan ada di halaman tersendiri.">
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" asChild>
             <Link href="/ui-preview/dashboard">
@@ -448,6 +448,18 @@ export default function UiPreview() {
           <Button variant="outline" size="sm" asChild>
             <Link href="/ui-preview/analitik">
               Buka pratinjau analitik
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/careplan">
+              Buka pratinjau CarePlan
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/clinical-impression">
+              Buka pratinjau ClinicalImpression
               <ArrowRightIcon data-icon="inline-end" aria-hidden />
             </Link>
           </Button>

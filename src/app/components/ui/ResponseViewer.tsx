@@ -1,289 +1,214 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import {
+  CircleAlertIcon,
+  CircleCheckIcon,
+  CircleXIcon,
+  InboxIcon,
+  TimerIcon,
+} from "lucide-react";
 import type { ApiResponse } from "@/app/lib/types/api";
-import { safeJsonStringify } from "@/app/lib/utils/security";
+import { CopyButton } from "@/app/components/common/CopyButton";
+import { JsonView, toPrettyJson } from "@/app/components/common/JsonView";
+import { OutcomeIssueList } from "@/app/components/common/OutcomeIssueList";
+import { formatDateTime, formatDuration } from "@/app/components/dashboard/format";
+import { readOutcomeIssues } from "@/app/components/dashboard/issue";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 
-// ─────────────────────────────────────────────
-// Status styling helpers
-// ─────────────────────────────────────────────
-function getStatusStyle(status: number | null) {
-  if (!status) return { bg: "bg-slate-100", text: "text-slate-500", label: "" };
+const STATUS_TEXT: Record<number, string> = {
+  200: "OK",
+  201: "Created",
+  204: "No Content",
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  409: "Conflict",
+  412: "Precondition Failed",
+  422: "Unprocessable",
+  429: "Too Many Requests",
+  500: "Server Error",
+  502: "Bad Gateway",
+  503: "Unavailable",
+};
+
+function statusTone(status: number) {
   if (status >= 200 && status < 300)
-    return {
-      bg: "bg-emerald-50 ring-1 ring-emerald-200",
-      text: "text-emerald-700",
-      label: "OK",
-    };
-  if (status === 400)
-    return {
-      bg: "bg-amber-50 ring-1 ring-amber-200",
-      text: "text-amber-700",
-      label: "Bad Request",
-    };
-  if (status === 401)
-    return {
-      bg: "bg-orange-50 ring-1 ring-orange-200",
-      text: "text-orange-700",
-      label: "Unauthorized",
-    };
-  if (status === 404)
-    return {
-      bg: "bg-amber-50 ring-1 ring-amber-200",
-      text: "text-amber-700",
-      label: "Not Found",
-    };
-  if (status === 422)
-    return {
-      bg: "bg-orange-50 ring-1 ring-orange-200",
-      text: "text-orange-700",
-      label: "Unprocessable",
-    };
-  if (status >= 500)
-    return {
-      bg: "bg-red-50 ring-1 ring-red-200",
-      text: "text-red-700",
-      label: "Server Error",
-    };
-  return { bg: "bg-slate-100", text: "text-slate-600", label: "" };
+    return { icon: CircleCheckIcon, className: "bg-success-muted text-success" };
+  if (status >= 400 && status < 500)
+    return { icon: CircleAlertIcon, className: "bg-warning-muted text-warning" };
+  return { icon: CircleXIcon, className: "bg-danger-muted text-destructive" };
 }
 
-// ─────────────────────────────────────────────
-// JSON Syntax Highlighter — AMAN, tidak gunakan innerHTML
-// Render dengan React nodes, bukan dangerouslySetInnerHTML
-// ─────────────────────────────────────────────
-function JsonHighlight({ code }: { code: string }) {
-  const lines = code.split("\n");
-
-  return (
-    <div className="font-mono text-xs leading-relaxed">
-      {lines.map((line, i) => (
-        <div key={i} className="flex">
-          <span className="select-none text-slate-300 text-right pr-4 min-w-10 shrink-0 tabular-nums">
-            {i + 1}
-          </span>
-          <span className="flex-1 break-all">
-            <JsonLine line={line} />
-          </span>
-        </div>
-      ))}
-    </div>
-  );
+interface Facts {
+  resourceType: string | null;
+  id: string | null;
+  lastUpdated: string | null;
+  bundleTotal: number | null;
+  entries: number | null;
 }
 
-function JsonLine({ line }: { line: string }) {
-  // Tokenize dengan regex — output sebagai React elements, BUKAN HTML string
-  const tokens: { text: string; cls: string }[] = [];
-  let remaining = line;
-
-  const patterns: [RegExp, string][] = [
-    [/^("(?:[^"\\]|\\.)*")\s*:/, "key"], // JSON key
-    [/^("(?:[^"\\]|\\.)*")/, "string"], // string value
-    [/^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/, "number"], // number
-    [/^(true|false)/, "boolean"], // boolean
-    [/^(null)/, "null"], // null
-    [/^([{}[\],])/, "punctuation"], // brackets
-    [/^(\s+)/, "whitespace"], // whitespace
-    [/^([^\s"{}[\],]+)/, "other"], // fallback
-  ];
-
-  while (remaining.length > 0) {
-    let matched = false;
-    for (const [re, type] of patterns) {
-      const m = remaining.match(re);
-      if (m) {
-        tokens.push({ text: m[0], cls: type });
-        remaining = remaining.slice(m[0].length);
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) {
-      tokens.push({ text: remaining[0], cls: "other" });
-      remaining = remaining.slice(1);
-    }
-  }
-
-  const colorMap: Record<string, string> = {
-    key: "text-blue-700",
-    string: "text-emerald-700",
-    number: "text-amber-700",
-    boolean: "text-violet-700",
-    null: "text-red-500",
-    punctuation: "text-slate-500",
-    whitespace: "",
-    other: "text-slate-700",
+function readFacts(data: unknown): Facts {
+  const o = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  const meta = (o.meta ?? {}) as { lastUpdated?: unknown };
+  return {
+    resourceType: typeof o.resourceType === "string" ? o.resourceType : null,
+    id: typeof o.id === "string" ? o.id : null,
+    lastUpdated: typeof meta.lastUpdated === "string" ? meta.lastUpdated : null,
+    bundleTotal: typeof o.total === "number" ? o.total : null,
+    entries: Array.isArray(o.entry) ? o.entry.length : null,
   };
-
-  return (
-    <>
-      {tokens.map((tok, i) => (
-        <span key={i} className={colorMap[tok.cls] ?? ""}>
-          {tok.text}
-        </span>
-      ))}
-    </>
-  );
 }
 
-// ─────────────────────────────────────────────
-// Komponen Utama: ResponseViewer
-// ─────────────────────────────────────────────
+/**
+ * Penampil respons Satu Sehat: status + waktu, tab Ringkasan (issue
+ * OperationOutcome, ID resource, total Bundle) dan JSON berwarna. Mengisi
+ * tinggi induknya (`h-full`).
+ */
 export default function ResponseViewer({
   response,
+  className,
 }: {
   response: ApiResponse;
+  className?: string;
 }) {
-  const [activeTab, setActiveTab] = useState<"body" | "headers">("body");
-  const [copied, setCopied] = useState(false);
-
-  const formatted = response.data ? safeJsonStringify(response.data) : null;
-  const statusStyle = getStatusStyle(response.status);
-
-  const handleCopy = () => {
-    if (!formatted) return;
-    navigator.clipboard.writeText(formatted).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  };
+  const [tab, setTab] = useState("ringkasan");
+  const json = useMemo(() => (response.data != null ? toPrettyJson(response.data) : ""), [response.data]);
+  const issues = useMemo(() => readOutcomeIssues(response.data), [response.data]);
+  const facts = useMemo(() => readFacts(response.data), [response.data]);
+  const hasData = response.data != null && json !== "";
+  const tone = response.status ? statusTone(response.status) : null;
+  const StatusIcon = tone?.icon;
 
   return (
-    <div className="flex flex-col h-full bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 bg-slate-50 shrink-0">
-        <div className="flex items-center gap-2.5 flex-wrap gap-y-1.5">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-            Response
-          </span>
+    <section
+      aria-label="Respons"
+      className={cn("flex h-full min-h-72 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10", className)}
+    >
+      <header className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
+        <h2 className="font-heading text-sm font-medium">Respons</h2>
+        {response.status != null && tone && StatusIcon && !response.loading && (
+          <Badge variant="outline" className={cn("border-current/20 tabular-nums", tone.className)}>
+            <StatusIcon aria-hidden data-icon="inline-start" />
+            {response.status}
+            {STATUS_TEXT[response.status] && (
+              <span className="font-normal opacity-80">{STATUS_TEXT[response.status]}</span>
+            )}
+          </Badge>
+        )}
+        {response.timeMs != null && !response.loading && (
+          <Badge variant="outline" className="font-normal text-muted-foreground tabular-nums">
+            <TimerIcon aria-hidden data-icon="inline-start" />
+            {formatDuration(response.timeMs)}
+          </Badge>
+        )}
+        {hasData && !response.loading && (
+          <CopyButton value={json} label="Salin respons JSON" size="icon-xs" className="ml-auto" />
+        )}
+      </header>
 
-          {response.status && (
-            <span
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold ${statusStyle.bg} ${statusStyle.text}`}
-            >
-              {response.status}
-              {statusStyle.label && (
-                <span className="opacity-60 font-medium">
-                  {statusStyle.label}
-                </span>
-              )}
-            </span>
-          )}
-
-          {response.timeMs && (
-            <span className="text-[11px] text-slate-400 font-mono bg-white px-2 py-0.5 rounded-lg border border-slate-100">
-              {response.timeMs}ms
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Tabs */}
-          <div className="flex bg-white rounded-xl p-0.5 gap-0.5 border border-slate-200">
-            {(["body", "headers"] as const).map((tab) => (
-              <button
-                key={tab}
-                onClick={() => setActiveTab(tab)}
-                className={`px-2.5 py-1 text-[11px] font-medium rounded-lg capitalize transition-all ${
-                  activeTab === tab
-                    ? "bg-slate-100 text-slate-800"
-                    : "text-slate-400 hover:text-slate-700"
-                }`}
-              >
-                {tab}
-              </button>
-            ))}
+      <div className="min-h-0 flex-1 overflow-hidden" aria-live="polite" aria-busy={response.loading || undefined}>
+        {response.loading ? (
+          <div className="flex h-full items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
+            <Spinner />
+            Mengirim permintaan…
           </div>
-
-          {formatted && (
-            <button
-              onClick={handleCopy}
-              className="text-[11px] text-slate-400 hover:text-teal-600 transition-colors font-medium"
-            >
-              {copied ? "✓" : "Salin"}
-            </button>
-          )}
-        </div>
+        ) : response.error && !hasData ? (
+          <div className="p-4">
+            <Alert variant="destructive">
+              <CircleXIcon aria-hidden />
+              <AlertTitle>Gagal mengirim permintaan</AlertTitle>
+              <AlertDescription className="font-mono text-xs break-all">{response.error}</AlertDescription>
+            </Alert>
+          </div>
+        ) : !hasData ? (
+          <Empty className="h-full">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <InboxIcon aria-hidden />
+              </EmptyMedia>
+              <EmptyTitle>Belum ada respons</EmptyTitle>
+              <EmptyDescription>Kirim permintaan untuk melihat hasilnya di sini.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <Tabs value={tab} onValueChange={setTab} className="h-full gap-0">
+            <TabsList variant="line" aria-label="Tampilan respons" className="h-9 w-full justify-start border-b px-3">
+              <TabsTrigger value="ringkasan" className="flex-none px-2 text-xs">
+                Ringkasan
+                {issues.length > 0 && (
+                  <Badge variant="secondary" className="h-4 min-w-4 px-1 text-[10px] tabular-nums">
+                    {issues.length}
+                  </Badge>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="json" className="flex-none px-2 text-xs">
+                JSON
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="ringkasan" className="min-h-0 overflow-y-auto p-4">
+              <Summary facts={facts} issues={issues} ok={Boolean(response.status && response.status < 300)} />
+            </TabsContent>
+            <TabsContent value="json" className="min-h-0 overflow-hidden">
+              <JsonView code={json} label="Respons JSON" className="h-full p-3" />
+            </TabsContent>
+          </Tabs>
+        )}
       </div>
+    </section>
+  );
+}
 
-      {/* Body */}
-      <div className="flex-1 overflow-auto p-4">
-        {/* Loading */}
-        {response.loading && (
-          <div className="flex items-center justify-center h-full">
-            <div className="flex flex-col items-center gap-3">
-              <div className="w-8 h-8 border-2 border-teal-200 border-t-teal-500 rounded-full animate-spin" />
-              <p className="text-xs text-slate-400">Mengirim request...</p>
+function Summary({
+  facts,
+  issues,
+  ok,
+}: {
+  facts: Facts;
+  issues: ReturnType<typeof readOutcomeIssues>;
+  ok: boolean;
+}) {
+  const isBundle = facts.resourceType === "Bundle";
+  const rows: { label: string; value: string; copy?: boolean }[] = [];
+  if (facts.resourceType) rows.push({ label: "Resource", value: facts.resourceType });
+  if (facts.id && !isBundle) rows.push({ label: "ID resource", value: facts.id, copy: true });
+  if (isBundle && facts.bundleTotal != null)
+    rows.push({ label: "Total cocok", value: facts.bundleTotal.toLocaleString("id-ID") });
+  if (isBundle && facts.entries != null)
+    rows.push({ label: "Entri di halaman ini", value: facts.entries.toLocaleString("id-ID") });
+  if (facts.lastUpdated) rows.push({ label: "Terakhir diperbarui", value: `${formatDateTime(facts.lastUpdated)} WITA` });
+
+  return (
+    <div className="space-y-4">
+      {rows.length > 0 && (
+        <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          {rows.map((r) => (
+            <div key={r.label} className="min-w-0 space-y-0.5">
+              <dt className="text-xs text-muted-foreground">{r.label}</dt>
+              <dd className="flex items-center gap-1">
+                <span className={cn("min-w-0 break-all", r.copy && "font-mono text-xs")}>{r.value}</span>
+                {r.copy && <CopyButton value={r.value} label={`Salin ${r.label}`} size="icon-xs" />}
+              </dd>
             </div>
-          </div>
-        )}
-        {/* Error */}
-        {!response.loading && response.error && (
-          <div className="flex items-start gap-3 p-4 rounded-xl bg-red-50 border border-red-100">
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 16 16"
-              fill="none"
-              className="shrink-0 mt-0.5"
-            >
-              <circle cx="8" cy="8" r="7" stroke="#ef4444" strokeWidth="1.5" />
-              <path
-                d="M8 5V8.5"
-                stroke="#ef4444"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-              <circle cx="8" cy="11" r="0.75" fill="#ef4444" />
-            </svg>
-            <div>
-              <p className="text-xs font-semibold text-red-700 mb-1">
-                Gagal mengirim request
-              </p>
-              {/* Render teks error secara aman — React auto-escape */}
-              <p className="text-xs text-red-600 font-mono">{response.error}</p>
-            </div>
-          </div>
-        )}
-        ;{/* Empty */}
-        {!response.loading && !response.error && !response.data && (
-          <div className="flex flex-col items-center justify-center h-full gap-3 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-center text-2xl">
-              📭
-            </div>
-            <div>
-              <p className="text-sm font-medium text-slate-500">
-                Belum ada response
-              </p>
-              <p className="text-xs text-slate-300 mt-1">
-                Kirim request untuk melihat hasilnya di sini
-              </p>
-            </div>
-          </div>
-        )}
-        {/* Body JSON — dirender sebagai React nodes, bukan HTML string */}
-        {!response.loading && formatted && activeTab === "body" && (
-          <JsonHighlight code={formatted} />
-        )}
-        {/* Headers info */}
-        {!response.loading &&
-          Boolean(response.data) &&
-          activeTab === "headers" && (
-            <div className="flex flex-col items-center justify-center h-full gap-3 text-center">
-              <div className="w-12 h-12 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-center text-2xl">
-                🔒
-              </div>
-              <div>
-                <p className="text-sm font-medium text-slate-500">
-                  Header tidak tersedia
-                </p>
-                <p className="text-xs text-slate-300 mt-1">
-                  Response headers dari Satu Sehat API tidak diteruskan melalui proxy
-                </p>
-              </div>
-            </div>
-          )}
-      </div>
+          ))}
+        </dl>
+      )}
+      {issues.length > 0 ? (
+        <section aria-label="Pesan dari Satu Sehat" className="space-y-2">
+          <h3 className="text-xs font-medium text-muted-foreground">Pesan dari Satu Sehat</h3>
+          <OutcomeIssueList issues={issues} />
+        </section>
+      ) : rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {ok ? "Permintaan berhasil." : "Respons tidak memuat ringkasan."} Lihat tab JSON untuk isi lengkap.
+        </p>
+      ) : null}
     </div>
   );
 }

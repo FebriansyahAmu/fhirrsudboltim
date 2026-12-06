@@ -83,7 +83,7 @@ export default function LoginForm() {
 
         <Field>
           <FieldLabel htmlFor="username">Username</FieldLabel>
-          <InputGroup className="h-10 bg-card">
+          <InputGroup className="h-10">
             <InputGroupAddon>
               <UserRoundIcon aria-hidden />
             </InputGroupAddon>
@@ -110,7 +110,7 @@ export default function LoginForm() {
 
         <Field>
           <FieldLabel htmlFor="password">Password</FieldLabel>
-          <InputGroup className="h-10 bg-card">
+          <InputGroup className="h-10">
             <InputGroupAddon>
               <LockKeyholeIcon aria-hidden />
             </InputGroupAddon>
