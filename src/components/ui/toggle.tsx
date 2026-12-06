@@ -12,6 +12,11 @@ const toggleVariants = cva(
       variant: {
         default: "bg-transparent",
         outline: "border border-input bg-transparent hover:bg-muted",
+        // Kontrol bersegmen: tanpa garis; item aktif "terangkat" (latar kartu + bayangan)
+        // di atas jalur muted. Isyarat tambahan selain latar: ikon tanpa warna sendiri
+        // jadi teal, dan garis bawah di mode forced-colors.
+        segmented:
+          "border border-transparent bg-transparent text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-card data-[state=on]:text-foreground data-[state=on]:shadow-sm data-[state=on]:[&_svg:not([class*='text-'])]:text-primary dark:data-[state=on]:bg-input/40 forced-colors:data-[state=on]:underline data-[size=sm]:h-6 data-[size=sm]:min-w-6 data-[size=default]:h-7",
       },
       size: {
         default:

@@ -78,13 +78,13 @@ export function DateRangeFilter({ from, to, onChange, disabled, className }: Dat
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
-            variant="outline"
+            variant="secondary"
             size="sm"
             disabled={disabled}
             aria-label={`Rentang tanggal: ${rangeLabel(start, end)}`}
             className={cn(
               "justify-start font-normal tabular-nums",
-              active && "rounded-r-none border-primary/40 bg-accent/60 text-accent-foreground",
+              active && "rounded-r-none bg-accent text-accent-foreground hover:bg-accent/70",
             )}
           >
             <CalendarDaysIcon aria-hidden data-icon="inline-start" />
@@ -142,12 +142,12 @@ export function DateRangeFilter({ from, to, onChange, disabled, className }: Dat
       </Popover>
       {active && (
         <Button
-          variant="outline"
+          variant="secondary"
           size="icon-sm"
           disabled={disabled}
           onClick={() => apply(undefined, undefined)}
           aria-label="Hapus saringan tanggal"
-          className="-ml-px rounded-l-none border-primary/40 bg-accent/60 text-accent-foreground"
+          className="ml-px rounded-l-none bg-accent text-accent-foreground hover:bg-accent/70"
         >
           <XIcon aria-hidden />
         </Button>

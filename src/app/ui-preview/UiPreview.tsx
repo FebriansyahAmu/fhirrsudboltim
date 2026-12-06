@@ -277,7 +277,7 @@ export default function UiPreview() {
           <CardContent className="space-y-5">
             <ToggleGroup
               type="single"
-              variant="outline"
+              variant="segmented"
               size="sm"
               value={filter}
               onValueChange={(v) => v && setFilter(v)}

@@ -43,9 +43,8 @@ export default function ApiMethodTabs({
     <div className={cn("-mx-1 overflow-x-auto px-1 pb-0.5", className)}>
       <ToggleGroup
         type="single"
-        variant="outline"
+        variant="segmented"
         size="sm"
-        spacing={0}
         value={activeMethod}
         onValueChange={(v) => v && onChange(v as HttpMethod)}
         aria-label="Metode HTTP"
@@ -58,7 +57,7 @@ export default function ApiMethodTabs({
               key={method}
               value={method}
               aria-label={`${method} — ${METHOD_CONFIG[method].label}`}
-              className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground forced-colors:data-[state=on]:underline"
+              className="gap-1.5 px-2.5"
             >
               <Icon aria-hidden data-icon="inline-start" />
               <span className="font-mono text-[11px] font-semibold tracking-wide">{method}</span>

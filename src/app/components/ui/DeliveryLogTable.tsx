@@ -172,9 +172,8 @@ export default function DeliveryLogTable({ resourceType, refreshKey = 0 }: Deliv
       <CardContent className="space-y-3 pt-(--card-spacing)">
         <ToggleGroup
           type="single"
-          variant="outline"
+          variant="segmented"
           size="sm"
-          spacing={0}
           value={filter}
           onValueChange={(v) => {
             if (!v) return;
@@ -187,12 +186,12 @@ export default function DeliveryLogTable({ resourceType, refreshKey = 0 }: Deliv
             <ToggleGroupItem
               key={f.value}
               value={f.value}
-              className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground forced-colors:data-[state=on]:underline"
+              className="gap-1.5 px-2.5"
             >
               {f.value === "success" && <CircleCheckIcon aria-hidden className="text-success" />}
               {f.value === "error" && <CircleXIcon aria-hidden className="text-destructive" />}
               {f.label}
-              <span className="text-[11px] text-muted-foreground tabular-nums group-data-[state=on]/toggle:text-current">
+              <span className="text-[11px] text-muted-foreground tabular-nums group-data-[state=on]/toggle:font-semibold group-data-[state=on]/toggle:text-primary">
                 {fmt(counts[f.value])}
               </span>
             </ToggleGroupItem>

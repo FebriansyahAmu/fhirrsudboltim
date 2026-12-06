@@ -45,9 +45,8 @@ export function DashboardToolbar({ period, generatedAt }: DashboardToolbarProps)
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <ToggleGroup
           type="single"
-          variant="outline"
+          variant="segmented"
           size="sm"
-          spacing={0}
           value={selected}
           onValueChange={choose}
           aria-label="Periode data"
@@ -56,7 +55,7 @@ export function DashboardToolbar({ period, generatedAt }: DashboardToolbarProps)
             <ToggleGroupItem
               key={p}
               value={p}
-              className="px-3 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground forced-colors:data-[state=on]:underline"
+              className="px-3"
             >
               {PERIOD_META[p].label}
             </ToggleGroupItem>

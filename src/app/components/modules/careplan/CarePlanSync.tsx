@@ -50,9 +50,8 @@ export function CarePlanSync({ onUsePayload, onSummary }: CarePlanSyncProps) {
       headerExtra={
         <ToggleGroup
           type="single"
-          variant="outline"
+          variant="segmented"
           size="sm"
-          spacing={0}
           value={kind}
           onValueChange={(v) => v && !busy && setKind(v as KindModule)}
           aria-label="Jenis CarePlan"
@@ -65,7 +64,7 @@ export function CarePlanSync({ onUsePayload, onSummary }: CarePlanSyncProps) {
                 value={k.module}
                 aria-disabled={(busy && k.module !== kind) || undefined}
                 title={busy && k.module !== kind ? "Dikunci selama pengiriman" : k.description}
-                className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground aria-disabled:opacity-50 forced-colors:data-[state=on]:underline"
+                className="gap-1.5 px-2.5 aria-disabled:opacity-50"
               >
                 <Icon aria-hidden data-icon="inline-start" />
                 <span className="@max-sm/sync:hidden">{k.label}</span>

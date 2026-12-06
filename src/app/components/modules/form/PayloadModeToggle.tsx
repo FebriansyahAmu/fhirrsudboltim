@@ -16,23 +16,22 @@ export function PayloadModeToggle({
   return (
     <ToggleGroup
       type="single"
-      variant="outline"
+      variant="segmented"
       size="sm"
-      spacing={0}
       value={value}
       onValueChange={(v) => v && onChange(v as PayloadMode)}
       aria-label="Cara mengisi payload"
     >
       <ToggleGroupItem
         value="form"
-        className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground forced-colors:data-[state=on]:underline"
+        className="gap-1.5 px-2.5"
       >
         <LayoutListIcon aria-hidden data-icon="inline-start" />
         Form
       </ToggleGroupItem>
       <ToggleGroupItem
         value="raw"
-        className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground forced-colors:data-[state=on]:underline"
+        className="gap-1.5 px-2.5"
       >
         <BracesIcon aria-hidden data-icon="inline-start" />
         JSON mentah

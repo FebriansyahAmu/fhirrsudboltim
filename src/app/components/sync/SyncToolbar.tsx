@@ -70,9 +70,8 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
       <div className="-mx-1 overflow-x-auto px-1 pb-0.5">
         <ToggleGroup
           type="single"
-          variant="outline"
+          variant="segmented"
           size="sm"
-          spacing={0}
           value={query.filter}
           onValueChange={(v) => v && set({ filter: v as SyncFilter })}
           aria-label="Saring status kirim"
@@ -84,10 +83,10 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
               value={s.value}
               aria-disabled={busy || undefined}
               title={s.hint}
-              className="gap-1.5 px-2.5 data-[state=on]:bg-accent data-[state=on]:text-accent-foreground aria-disabled:opacity-60 forced-colors:data-[state=on]:underline"
+              className="gap-1.5 px-2.5 aria-disabled:opacity-60"
             >
               {s.label}
-              <span className="text-[11px] text-muted-foreground tabular-nums group-data-[state=on]/toggle:text-current">
+              <span className="text-[11px] text-muted-foreground tabular-nums group-data-[state=on]/toggle:font-semibold group-data-[state=on]/toggle:text-primary">
                 {summary ? fmt(countForFilter(summary, s.value)) : "–"}
               </span>
             </ToggleGroupItem>
@@ -113,7 +112,7 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
           <SelectTrigger
             size="sm"
             aria-label="Saring catatan"
-            className={cn("min-w-36", query.note && "border-primary/40 bg-accent/60 text-accent-foreground")}
+            className={cn("min-w-36", query.note && "bg-accent text-accent-foreground hover:bg-accent/70")}
           >
             <StickyNoteIcon aria-hidden className="size-3.5 text-muted-foreground" />
             <SelectValue>
@@ -150,8 +149,8 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
 
         <div
           className={cn(
-            "flex h-7 items-center gap-2 rounded-md border px-2.5",
-            query.hideNoted && "border-primary/40 bg-accent/60 text-accent-foreground",
+            "flex h-7 items-center gap-2 rounded-lg bg-muted px-2.5 transition-colors motion-reduce:transition-none",
+            query.hideNoted && "bg-accent text-accent-foreground",
           )}
         >
           <Switch
