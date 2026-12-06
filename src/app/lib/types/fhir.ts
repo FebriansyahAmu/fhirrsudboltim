@@ -517,6 +517,7 @@ export interface ConditionPayload {
   code: FhirCodeableConcept;
   subject: FhirReference;
   encounter?: FhirReference;
+  onsetDateTime?: string;
   recordedDate?: string;
 }
 

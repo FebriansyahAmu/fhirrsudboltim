@@ -4,6 +4,7 @@ import { useId } from "react";
 import { EyeOffIcon, RefreshCwIcon, StickyNoteIcon } from "lucide-react";
 import { DateRangeFilter } from "@/app/components/common/DateRangeFilter";
 import { MARKS, MARK_META } from "@/app/components/common/MarkBadge";
+import { SCROLL_ROW } from "@/app/components/common/scroll-row";
 import {
   countForFilter,
   type ListQuery,
@@ -14,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { KeySearch } from "./KeySearch";
 
 const STATUS: { value: SyncFilter; label: string; hint: string }[] = [
   { value: "semua", label: "Semua", hint: "Semua baris" },
@@ -72,42 +74,55 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
 
   // Satu saringan catatan: "tanpa" = sembunyikan bercatatan (noted=exclude),
   // selain itu mode bercatatan server — keduanya saling eksklusif.
+  // Mode bercatatan (ada/tanda) diabaikan server selama pencarian aktif →
+  // memilihnya mengosongkan pencarian, dan sebaliknya.
   const noteValue = query.hideNoted ? NO_NOTES : query.note || ALL_NOTES;
   const setNote = (v: string) =>
     set(
       v === NO_NOTES
         ? { hideNoted: true, note: "" }
-        : { hideNoted: false, note: v === ALL_NOTES ? "" : v },
+        : v === ALL_NOTES
+          ? { hideNoted: false, note: "" }
+          : { hideNoted: false, note: v, key: "" },
     );
+  const searchLabel = data?.searchLabel ?? data?.keyLabel ?? "key";
 
   return (
     // <search>: landmark untuk kontrol saringan (div bila peramban belum kenal → `block`).
     <search aria-label="Saring daftar" className="block space-y-2">
-      <div className="-mx-1 overflow-x-auto px-1 pb-0.5">
-        <ToggleGroup
-          type="single"
-          variant="segmented"
-          size="sm"
-          value={query.filter}
-          onValueChange={(v) => v && set({ filter: v as SyncFilter })}
-          aria-label="Saring status kirim"
-          className="w-max"
-        >
-          {STATUS.map((s) => (
-            <ToggleGroupItem
-              key={s.value}
-              value={s.value}
-              aria-disabled={busy || undefined}
-              title={s.hint}
-              className="gap-1.5 px-2.5 aria-disabled:opacity-60"
-            >
-              {s.label}
-              <span className="text-[11px] text-muted-foreground tabular-nums group-data-[state=on]/toggle:font-semibold group-data-[state=on]/toggle:text-primary">
-                {summary ? fmt(countForFilter(summary, s.value)) : "–"}
-              </span>
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className={cn(SCROLL_ROW, "-mx-1 max-w-full min-w-0 px-1 pb-0.5")}>
+          <ToggleGroup
+            type="single"
+            variant="segmented"
+            size="sm"
+            value={query.filter}
+            onValueChange={(v) => v && set({ filter: v as SyncFilter })}
+            aria-label="Saring status kirim"
+            className="w-max"
+          >
+            {STATUS.map((s) => (
+              <ToggleGroupItem
+                key={s.value}
+                value={s.value}
+                aria-disabled={busy || undefined}
+                title={s.hint}
+                className="gap-1.5 px-2.5 aria-disabled:opacity-60"
+              >
+                {s.label}
+                <span className="text-[11px] text-muted-foreground tabular-nums group-data-[state=on]/toggle:font-semibold group-data-[state=on]/toggle:text-primary">
+                  {summary ? fmt(countForFilter(summary, s.value)) : "–"}
+                </span>
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </div>
+        <KeySearch
+          label={searchLabel}
+          value={query.key}
+          disabled={busy}
+          onSearch={(key) => set({ key, note: "" })}
+        />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -125,7 +140,7 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
             <StickyNoteIcon aria-hidden className="size-3.5" />
             <span className="@max-sm/sync:sr-only">Catatan</span>
           </span>
-          <div className="-my-1 min-w-0 overflow-x-auto py-1">
+          <div className={cn(SCROLL_ROW, "-my-1 min-w-0 py-1")}>
             <ToggleGroup
               type="single"
               variant="segmented"

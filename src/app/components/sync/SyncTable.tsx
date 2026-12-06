@@ -72,6 +72,8 @@ interface SyncTableProps {
   /** Teks gabungan referensi yang ditunggu, mis. "Encounter". */
   dependsOn: string;
   filtered: boolean;
+  /** Pencarian key aktif — keadaan kosong menyebutnya. */
+  search?: { label: string; key: string } | null;
   onRetry: () => void;
   onOpenPayload: (key: string) => void;
   onOpenNote: (row: SyncRow) => void;
@@ -85,6 +87,7 @@ export function SyncTable({
   rowStates,
   dependsOn,
   filtered,
+  search,
   onRetry,
   onOpenPayload,
   onOpenNote,
@@ -115,9 +118,11 @@ export function SyncTable({
           </EmptyMedia>
           <EmptyTitle>Tidak ada baris</EmptyTitle>
           <EmptyDescription>
-            {filtered
-              ? "Tidak ada data untuk saringan ini. Ubah status, tanggal, atau saringan catatan."
-              : "Belum ada data di tabel SIMGOS untuk modul ini."}
+            {search
+              ? `Tidak ada ${search.label} berawalan “${search.key}”${filtered ? " pada saringan ini" : ""}. Periksa nomornya, ubah saringan, atau hapus pencarian.`
+              : filtered
+                ? "Tidak ada data untuk saringan ini. Ubah status, tanggal, atau saringan catatan."
+                : "Belum ada data di tabel SIMGOS untuk modul ini."}
           </EmptyDescription>
         </EmptyHeader>
       </Empty>

@@ -83,6 +83,7 @@ export function SyncPanel({
   const busy = runner.mode !== null;
   const summary = data?.summary ?? null;
   const keyLabel = data?.keyLabel ?? "Ref";
+  const searchLabel = data?.searchLabel ?? keyLabel;
   const dependsOn = data?.dependsOnLabels?.join(" & ") || data?.dependsOnLabel || "";
 
   const eligible = useMemo(
@@ -117,7 +118,8 @@ export function SyncPanel({
           : null;
 
   const dateScope = query.from ? (query.to && query.to !== query.from ? `${query.from} s/d ${query.to}` : query.from) : null;
-  const scope = [FILTER_LABEL[query.filter], dateScope].filter(Boolean).join(" · ");
+  const keyScope = query.key ? `${searchLabel} berawalan “${query.key}”` : null;
+  const scope = [FILTER_LABEL[query.filter], dateScope, keyScope].filter(Boolean).join(" · ");
 
   const run = (mode: RunMode) => {
     startedRef.current = true;
@@ -164,7 +166,8 @@ export function SyncPanel({
             Auto kirim
           </ActionButton>
         </div>
-        {headerExtra && <div className="basis-full">{headerExtra}</div>}
+        {/* min-w-0: item flex tidak melebar mengikuti isi → baris pemilih bisa digulir. */}
+        {headerExtra && <div className="min-w-0 basis-full">{headerExtra}</div>}
       </CardHeader>
 
       <CardContent className="space-y-3 pt-(--card-spacing)">
@@ -195,6 +198,7 @@ export function SyncPanel({
           rowStates={runner.rowStates}
           dependsOn={dependsOn}
           filtered={filtered}
+          search={query.key ? { label: searchLabel, key: query.key } : null}
           onRetry={() => void list.reload()}
           onOpenPayload={(key) => {
             returnFocus.capture();
