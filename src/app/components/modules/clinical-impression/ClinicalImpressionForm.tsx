@@ -1,20 +1,9 @@
-/**
- * components/modules/clinical-impression/ClinicalImpressionForm.tsx
- *
- * Form input untuk resource ClinicalImpression.
- * Mendukung dua mode:
- *   - Form: field-by-field dengan validasi Yup + react-hook-form
- *   - Raw JSON: edit payload langsung (parse + validasi saat submit)
- *
- * Pola komponen ini konsisten dengan CarePlanForm.tsx.
- */
-
 "use client";
 
-import { useForm, type Resolver } from "react-hook-form";
+import { useEffect, useId, useRef, useState } from "react";
+import { CircleCheckIcon, CircleXIcon, ListIcon, LoaderCircleIcon } from "lucide-react";
+import { Controller, useForm, useWatch, type Resolver } from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
-import { useEffect, useState } from "react";
-
 import {
   clinicalImpressionFormSchema,
   clinicalImpressionGetSchema,
@@ -23,208 +12,75 @@ import {
 } from "@/app/lib/schemas/clinical-impression.schema";
 import type { ClinicalImpressionPayload } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
+import { nowWallClock, wallClockToIso } from "@/app/lib/datetime-wita";
 import { safeJsonParse, safeJsonStringify } from "@/app/lib/utils/security";
+import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
+import { DateTimeField } from "@/app/components/modules/form/DateTimeField";
+import { FormField } from "@/app/components/modules/form/FormField";
+import { FormSection } from "@/app/components/modules/form/FormSection";
+import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
+import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
+import { RefInput } from "@/app/components/modules/form/RefInput";
+import { SubmitBar } from "@/app/components/modules/form/SubmitBar";
+import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/form/types";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 
-// ─────────────────────────────────────────────
-// Props
-// ─────────────────────────────────────────────
+const ENDPOINT = "/ClinicalImpression";
+const SUMMARY_MAX = 5000;
 
-/** Payload yang di-autofill dari panel SIMGOS (Raw JSON). */
-type AutofillRaw = { json: string; nonce: number } | null;
+type Status = ClinicalImpressionFormValues["status"];
 
-interface ClinicalImpressionFormProps {
-  method: HttpMethod;
-  loading: boolean;
-  onSubmit: (params: {
-    payload?: ClinicalImpressionPayload;
-    resourceId?: string;
-    queryParams?: Record<string, string | undefined>;
-  }) => void;
-  /** Bila di-set (nonce berubah), form beralih ke Raw JSON & terisi payload. */
-  autofillRaw?: AutofillRaw;
-}
+const STATUS_OPTIONS: readonly ChoiceOption<Status>[] = [
+  { value: "completed", label: "Selesai", icon: CircleCheckIcon },
+  { value: "in-progress", label: "Berlangsung", icon: LoaderCircleIcon },
+  { value: "entered-in-error", label: "Salah input", icon: CircleXIcon },
+];
 
-// ─────────────────────────────────────────────
-// Shared UI: Field wrapper dengan label + error
-// ─────────────────────────────────────────────
-
-interface FieldProps {
-  label: string;
-  required?: boolean;
-  hint?: string;
-  error?: string;
-  children: React.ReactNode;
-}
-
-function Field({ label, required, hint, error, children }: FieldProps) {
-  return (
-    <div className="space-y-1.5">
-      <label className="flex items-baseline gap-1.5 text-[12px] font-semibold text-slate-600">
-        {label}
-        {required && (
-          <span className="text-red-400 font-bold" aria-hidden="true">
-            *
-          </span>
-        )}
-        {hint && (
-          <span className="text-slate-400 font-normal text-[11px]">
-            — {hint}
-          </span>
-        )}
-      </label>
-      {children}
-      {error && (
-        <p
-          className="flex items-center gap-1 text-[11px] text-red-600"
-          role="alert"
-        >
-          <ErrorIcon />
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** Divider dengan label section di tengah */
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <div className="h-px flex-1 bg-slate-100" />
-        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest whitespace-nowrap">
-          {title}
-        </span>
-        <div className="h-px flex-1 bg-slate-100" />
-      </div>
-      {children}
-    </div>
-  );
-}
-
-/** Ikon error kecil — SVG inline agar tidak butuh library ikon */
-function ErrorIcon() {
-  return (
-    <svg
-      width="11"
-      height="11"
-      viewBox="0 0 11 11"
-      fill="none"
-      className="shrink-0"
-    >
-      <circle
-        cx="5.5"
-        cy="5.5"
-        r="4.5"
-        stroke="currentColor"
-        strokeWidth="1.2"
-      />
-      <path
-        d="M5.5 3.5V5.8"
-        stroke="currentColor"
-        strokeWidth="1.2"
-        strokeLinecap="round"
-      />
-      <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-    </svg>
-  );
-}
-
-// ─────────────────────────────────────────────
-// Input class helpers
-// ─────────────────────────────────────────────
-
-const inputBase =
-  "w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-400/40 focus:border-teal-400 transition-all duration-150";
-
-const inputErr =
-  "w-full bg-white border border-red-300 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-red-300/40 focus:border-red-400 transition-all duration-150";
-
-function cls(hasError: boolean) {
-  return hasError ? inputErr : inputBase;
-}
-
-/** Prefix monospace untuk field referensi (Patient/, Encounter/, dll.) */
-function RefPrefix({ label }: { label: string }) {
-  return (
-    <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-[11px] text-slate-400 font-mono whitespace-nowrap">
-      {label}
-    </span>
-  );
-}
-
-// ─────────────────────────────────────────────
-// Submit button
-// ─────────────────────────────────────────────
-
-const SUBMIT_COLOR: Partial<Record<HttpMethod, string>> = {
-  GET: "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-200",
-  POST: "bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-200",
-  PUT: "bg-amber-600 hover:bg-amber-700 text-white shadow-sm shadow-amber-200",
-  PATCH:
-    "bg-violet-600 hover:bg-violet-700 text-white shadow-sm shadow-violet-200",
+const STATUS_HINT: Record<Status, string> = {
+  completed: "completed — penilaian sudah final",
+  "in-progress": "in-progress — penilaian masih berjalan",
+  "entered-in-error": "entered-in-error — data tercatat keliru",
 };
 
-interface SubmitButtonProps {
-  method: HttpMethod;
-  loading: boolean;
-  label?: string;
-}
+const GET_STATUS_OPTIONS: readonly ChoiceOption<"" | Status>[] = [
+  { value: "", label: "Semua", icon: ListIcon },
+  ...STATUS_OPTIONS,
+];
 
-function SubmitButton({ method, loading, label }: SubmitButtonProps) {
-  const colorCls = loading
-    ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-    : (SUBMIT_COLOR[method] ?? "bg-slate-600 hover:bg-slate-700 text-white");
+// Atribut untuk input ID/kode: jangan dikoreksi/dikapitalisasi otomatis.
+const ID_INPUT = {
+  autoComplete: "off",
+  autoCorrect: "off",
+  autoCapitalize: "off",
+  spellCheck: false,
+} as const;
 
-  return (
-    <button
-      type="submit"
-      disabled={loading}
-      className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${colorCls}`}
-    >
-      {loading ? (
-        <>
-          <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          Mengirim...
-        </>
-      ) : (
-        <>
-          <span className="font-mono font-bold text-xs">{method}</span>
-          <span>{label ?? "/ClinicalImpression"}</span>
-        </>
-      )}
-    </button>
-  );
-}
+const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
+
+const fmt = (n: number) => n.toLocaleString("id-ID");
 
 // ─────────────────────────────────────────────
-// GET form — hanya parameter query
+// GET
 // ─────────────────────────────────────────────
-
 function GetForm({
-  loading,
   onSubmit,
+  loading,
 }: {
+  onSubmit: (params: { queryParams: Record<string, string | undefined>; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: {
-    resourceId?: string;
-    queryParams: Record<string, string | undefined>;
-  }) => void;
 }) {
   const {
     register,
+    control,
     handleSubmit,
     formState: { errors },
   } = useForm<ClinicalImpressionGetValues>({
-    resolver: yupResolver(
-      clinicalImpressionGetSchema,
-    ) as unknown as Resolver<ClinicalImpressionGetValues>,
+    resolver: yupResolver(clinicalImpressionGetSchema) as unknown as Resolver<ClinicalImpressionGetValues>,
+    defaultValues: { clinicalImpressionId: "", status: "", patientId: "" },
   });
 
   const onValid = (data: ClinicalImpressionGetValues) => {
@@ -232,103 +88,107 @@ function GetForm({
       resourceId: data.clinicalImpressionId || undefined,
       queryParams: {
         status: data.status || undefined,
-        // Prefix "Patient/" ditambahkan di sini agar query string sesuai spec FHIR
         subject: data.patientId ? `Patient/${data.patientId}` : undefined,
       },
     });
   };
 
   return (
-    <form onSubmit={handleSubmit(onValid)} noValidate className="space-y-4">
-      <Section title="Parameter Pencarian">
-        <Field
-          label="ID ClinicalImpression"
-          hint="Opsional — kosongkan untuk list"
-          error={errors.clinicalImpressionId?.message}
+    <search aria-label="Cari ClinicalImpression" className="block">
+      <form onSubmit={handleSubmit(onValid)} noValidate className="@container/form space-y-5">
+        <FormSection
+          title="Parameter pencarian"
+          description="Isi ID untuk mengambil satu kesan klinis, atau saring dengan status & pasien."
         >
-          <input
-            {...register("clinicalImpressionId")}
-            type="text"
-            placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-            className={`${cls(!!errors.clinicalImpressionId)} font-mono`}
-            autoComplete="off"
+          <FormField label="ID ClinicalImpression" hint="Opsional — kosongkan untuk mencari" error={errors.clinicalImpressionId?.message}>
+            {(a) => (
+              <Input
+                {...a}
+                {...ID_INPUT}
+                {...register("clinicalImpressionId")}
+                placeholder="UUID ClinicalImpression"
+                className="font-mono text-xs md:text-xs"
+              />
+            )}
+          </FormField>
+          <Controller
+            control={control}
+            name="status"
+            render={({ field }) => (
+              <FormField label="Status" error={errors.status?.message}>
+                {(a) => (
+                  <ChoiceField
+                    {...a}
+                    ref={field.ref}
+                    variant="pills"
+                    options={GET_STATUS_OPTIONS}
+                    value={field.value ?? ""}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                  />
+                )}
+              </FormField>
+            )}
           />
-        </Field>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Status" error={errors.status?.message}>
-            <select {...register("status")} className={cls(!!errors.status)}>
-              <option value="">Semua status</option>
-              <option value="in-progress">In Progress</option>
-              <option value="completed">Completed</option>
-              <option value="entered-in-error">Entered in Error</option>
-            </select>
-          </Field>
-
-          <Field label="Patient ID" error={errors.patientId?.message}>
-            <input
-              {...register("patientId")}
-              type="text"
-              placeholder="UUID pasien"
-              className={`${cls(!!errors.patientId)} font-mono`}
-              autoComplete="off"
-            />
-          </Field>
-        </div>
-      </Section>
-
-      <SubmitButton
-        method="GET"
-        loading={loading}
-        label="/ClinicalImpression"
-      />
-    </form>
+          <FormField label="Pasien" error={errors.patientId?.message}>
+            {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="UUID" />}
+          </FormField>
+        </FormSection>
+        <SubmitBar method="GET" endpoint={ENDPOINT} loading={loading} />
+      </form>
+    </search>
   );
 }
 
 // ─────────────────────────────────────────────
-// Mutation form — POST / PUT / PATCH
+// POST / PUT / PATCH
 // ─────────────────────────────────────────────
-
 function MutationForm({
   method,
-  loading,
   onSubmit,
+  loading,
   autofillRaw,
 }: {
   method: HttpMethod;
+  onSubmit: (params: { payload: ClinicalImpressionPayload; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: {
-    payload: ClinicalImpressionPayload;
-    resourceId?: string;
-  }) => void;
   autofillRaw?: AutofillRaw;
 }) {
-  const [mode, setMode] = useState<"form" | "raw">("form");
+  const [mode, setMode] = useState<PayloadMode>("form");
   const [rawJson, setRawJson] = useState("");
+  const [rawId, setRawId] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
-
-  // Autofill dari panel SIMGOS → pindah ke Raw JSON & isi payload.
-  useEffect(() => {
-    if (autofillRaw && autofillRaw.json) {
-      setMode("raw");
-      setRawJson(autofillRaw.json);
-      setRawError(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autofillRaw?.nonce]);
-
+  const [rawIdError, setRawIdError] = useState<string | null>(null);
+  // Waktu dicatat mengikuti waktu efektif (kasus paling umum) sampai dimatikan.
+  const [sameTime, setSameTime] = useState(true);
+  const rawRef = useRef<HTMLTextAreaElement>(null);
+  const rawIdRef = useRef<HTMLInputElement>(null);
+  const sameId = useId();
   const needsId = method === "PUT" || method === "PATCH";
+
+  // Autofill dari panel SIMGOS → pindah ke JSON mentah & isi payload.
+  useEffect(() => {
+    if (!autofillRaw?.json) return;
+    setMode("raw");
+    setRawJson(autofillRaw.json);
+    setRawError(null);
+    setRawIdError(null);
+    const parsed = safeJsonParse(autofillRaw.json) as { id?: unknown } | null;
+    setRawId(parsed && typeof parsed.id === "string" ? parsed.id : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya saat nonce berganti
+  }, [autofillRaw?.nonce]);
 
   const {
     register,
+    control,
     handleSubmit,
     getValues,
-    formState: { errors },
+    setValue,
+    setError,
+    setFocus,
+    formState: { errors, submitCount },
   } = useForm<ClinicalImpressionFormValues>({
-    resolver: yupResolver(
-      clinicalImpressionFormSchema,
-    ) as unknown as Resolver<ClinicalImpressionFormValues>,
+    resolver: yupResolver(clinicalImpressionFormSchema) as unknown as Resolver<ClinicalImpressionFormValues>,
     defaultValues: {
       status: "completed",
       codeSnomed: "312850006",
@@ -337,390 +197,310 @@ function MutationForm({
       patientName: "",
       encounterId: "",
       practitionerId: "",
-      effectiveDateTime: new Date().toISOString().slice(0, 16),
-      date: new Date().toISOString().slice(0, 16),
+      // Jam dinding WITA (bukan UTC) — dikonversi di buildPayload.
+      effectiveDateTime: nowWallClock(),
+      date: nowWallClock(),
       summary:
         "Pasien datang dengan keluhan utama demam menggigil disertai sakit kepala. Pasien memiliki riwayat diabetes mellitus tipe 2 dan dahulu pasien pernah menderita asma.",
       clinicalImpressionId: "",
     },
   });
 
-  /** Bangun payload FHIR dari nilai form yang sudah tervalidasi */
-  const buildPayload = (
-    data: ClinicalImpressionFormValues,
-  ): ClinicalImpressionPayload => ({
-    resourceType: "ClinicalImpression",
-    status: data.status as ClinicalImpressionPayload["status"],
-    code: {
-      coding: [
-        {
-          system: "http://snomed.info/sct",
-          code: data.codeSnomed,
-          display: data.codeDisplay,
-        },
-      ],
-    },
-    subject: {
-      reference: `Patient/${data.patientId}`,
-      display: data.patientName,
-    },
-    encounter: {
-      reference: `Encounter/${data.encounterId}`,
-    },
-    effectiveDateTime: new Date(data.effectiveDateTime).toISOString(),
-    date: new Date(data.date).toISOString(),
-    assessor: {
-      reference: `Practitioner/${data.practitionerId}`,
-    },
-    summary: data.summary || undefined,
-  });
+  const effective = useWatch({ control, name: "effectiveDateTime" });
+  const summaryLength = (useWatch({ control, name: "summary" }) ?? "").length;
+
+  const buildPayload = (data: ClinicalImpressionFormValues): ClinicalImpressionPayload => {
+    const recorded = sameTime ? data.effectiveDateTime : data.date;
+    return {
+      resourceType: "ClinicalImpression",
+      status: data.status,
+      code: {
+        coding: [{ system: "http://snomed.info/sct", code: data.codeSnomed, display: data.codeDisplay }],
+      },
+      subject: { reference: `Patient/${data.patientId}`, display: data.patientName },
+      encounter: { reference: `Encounter/${data.encounterId}` },
+      effectiveDateTime: wallClockToIso(data.effectiveDateTime) ?? data.effectiveDateTime,
+      date: wallClockToIso(recorded) ?? recorded,
+      assessor: { reference: `Practitioner/${data.practitionerId}` },
+      summary: data.summary || undefined,
+    };
+  };
 
   const onValidForm = (data: ClinicalImpressionFormValues) => {
+    if (needsId && !data.clinicalImpressionId) {
+      setError("clinicalImpressionId", { message: `ID ClinicalImpression wajib untuk ${method}` });
+      setFocus("clinicalImpressionId");
+      return;
+    }
     onSubmit({
       payload: buildPayload(data),
       resourceId: needsId ? data.clinicalImpressionId || undefined : undefined,
     });
   };
 
-  /** Submit dari mode Raw JSON */
-  const handleRawSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRawSubmit = () => {
     const parsed = safeJsonParse(rawJson);
-    if (!parsed) {
-      setRawError("JSON tidak valid. Periksa format payload Anda.");
+    if (parsed === null || typeof parsed !== "object") {
+      setRawError("JSON tidak valid. Periksa tanda kutip, koma, dan kurung.");
+      rawRef.current?.focus();
       return;
     }
     setRawError(null);
-    onSubmit({ payload: parsed as ClinicalImpressionPayload });
+    // PUT/PATCH butuh ID di URL: dari isian, atau dari `id` di payload.
+    const fromBody =
+      !Array.isArray(parsed) && typeof (parsed as { id?: unknown }).id === "string"
+        ? (parsed as { id: string }).id
+        : "";
+    const id = rawId.trim() || fromBody;
+    if (needsId && !id) {
+      setRawIdError(`ID ClinicalImpression wajib untuk ${method}`);
+      rawIdRef.current?.focus();
+      return;
+    }
+    setRawIdError(null);
+    onSubmit({ payload: parsed as ClinicalImpressionPayload, resourceId: needsId ? id : undefined });
   };
 
-  /** Sinkronisasi nilai form ke textarea Raw JSON */
   const syncRaw = () => {
-    const values = getValues();
-    // Bangun payload dari nilai form saat ini (belum tervalidasi — hanya untuk preview)
-    const preview: Partial<ClinicalImpressionPayload> = {
-      resourceType: "ClinicalImpression",
-      status: values.status as ClinicalImpressionPayload["status"],
-      code: {
-        coding: [
-          {
-            system: "http://snomed.info/sct",
-            code: values.codeSnomed,
-            display: values.codeDisplay,
-          },
-        ],
-      },
-      subject: {
-        reference: `Patient/${values.patientId}`,
-        display: values.patientName,
-      },
-      encounter: { reference: `Encounter/${values.encounterId}` },
-      effectiveDateTime: values.effectiveDateTime,
-      date: values.date,
-      assessor: { reference: `Practitioner/${values.practitionerId}` },
-      summary: values.summary,
-    };
-    setRawJson(safeJsonStringify(preview));
+    setRawJson(safeJsonStringify(buildPayload(getValues())));
+    setRawError(null);
   };
+
+  const errorCount = Object.keys(errors).length;
 
   return (
     <div className="space-y-4">
-      {/* Mode toggle */}
-      <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1 w-fit">
-        {(["form", "raw"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setMode(m)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              mode === m
-                ? "bg-white text-slate-800 shadow-sm"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            {m === "form" ? "🧩 Form" : "{ } Raw JSON"}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <PayloadModeToggle value={mode} onChange={setMode} />
+        {mode === "raw" && method === "PATCH" && (
+          <p className="text-xs text-muted-foreground">PATCH Satu Sehat memakai JSON Patch (array operasi).</p>
+        )}
       </div>
 
-      {/* ── Form mode ── */}
-      {mode === "form" && (
-        <form
-          onSubmit={handleSubmit(onValidForm)}
-          noValidate
-          className="space-y-4"
-        >
-          {/* ID resource — hanya untuk PUT/PATCH */}
+      {mode === "form" ? (
+        <form onSubmit={handleSubmit(onValidForm)} noValidate className="@container/form space-y-5">
           {needsId && (
-            <Section title="Identifikasi">
-              <Field
-                label="ID ClinicalImpression"
-                required
-                error={errors.clinicalImpressionId?.message}
-              >
-                <input
-                  {...register("clinicalImpressionId")}
-                  type="text"
-                  placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                  className={`${cls(!!errors.clinicalImpressionId)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-            </Section>
+            <FormSection title="Identifikasi">
+              <FormField label="ID ClinicalImpression" required hint={UUID_HINT} error={errors.clinicalImpressionId?.message}>
+                {(a) => (
+                  <Input
+                    {...a}
+                    {...ID_INPUT}
+                    {...register("clinicalImpressionId")}
+                    placeholder="UUID ClinicalImpression"
+                    className="font-mono text-xs md:text-xs"
+                  />
+                )}
+              </FormField>
+            </FormSection>
           )}
 
-          {/* Status & Kode */}
-          <Section title="Status & Kode Klinis">
-            <Field label="Status" required error={errors.status?.message}>
-              <select {...register("status")} className={cls(!!errors.status)}>
-                <option value="completed">Completed</option>
-                <option value="in-progress">In Progress</option>
-                <option value="entered-in-error">Entered in Error</option>
-              </select>
-            </Field>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Kode SNOMED"
-                required
-                error={errors.codeSnomed?.message}
-              >
-                <input
-                  {...register("codeSnomed")}
-                  type="text"
-                  placeholder="312850006"
-                  className={`${cls(!!errors.codeSnomed)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-
-              <Field
-                label="Display Kode"
-                required
-                error={errors.codeDisplay?.message}
-              >
-                <input
-                  {...register("codeDisplay")}
-                  type="text"
-                  placeholder="History of disorder"
-                  className={cls(!!errors.codeDisplay)}
-                />
-              </Field>
-            </div>
-          </Section>
-
-          {/* Tanggal */}
-          <Section title="Waktu Penilaian">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Tanggal Efektif"
-                required
-                hint="effectiveDateTime"
-                error={errors.effectiveDateTime?.message}
-              >
-                <input
-                  {...register("effectiveDateTime")}
-                  type="datetime-local"
-                  className={cls(!!errors.effectiveDateTime)}
-                />
-              </Field>
-
-              <Field
-                label="Tanggal Dicatat"
-                required
-                hint="date"
-                error={errors.date?.message}
-              >
-                <input
-                  {...register("date")}
-                  type="datetime-local"
-                  className={cls(!!errors.date)}
-                />
-              </Field>
-            </div>
-          </Section>
-
-          {/* Referensi */}
-          <Section title="Referensi">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Patient ID"
-                required
-                error={errors.patientId?.message}
-              >
-                <div className="flex">
-                  <RefPrefix label="Patient/" />
-                  <input
-                    {...register("patientId")}
-                    type="text"
-                    placeholder="UUID"
-                    className={`${cls(!!errors.patientId)} rounded-l-none border-l-0 font-mono`}
-                    autoComplete="off"
+          <FormSection title="Status & penilaian">
+            <Controller
+              control={control}
+              name="status"
+              render={({ field }) => (
+                <FormField label="Status" required hint={STATUS_HINT[field.value]} error={errors.status?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      options={STATUS_OPTIONS}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
+              )}
+            />
+            <div className="grid gap-3 @md/form:grid-cols-[10rem_1fr]">
+              <FormField label="Kode SNOMED CT" required hint="6–18 digit" error={errors.codeSnomed?.message}>
+                {(a) => (
+                  <Input
+                    {...a}
+                    {...ID_INPUT}
+                    {...register("codeSnomed")}
+                    inputMode="numeric"
+                    placeholder="312850006"
+                    className="font-mono text-xs md:text-xs"
                   />
-                </div>
-              </Field>
-
-              <Field
-                label="Nama Pasien"
-                required
-                error={errors.patientName?.message}
-              >
-                <input
-                  {...register("patientName")}
-                  type="text"
-                  placeholder="Nama lengkap pasien"
-                  className={cls(!!errors.patientName)}
-                />
-              </Field>
+                )}
+              </FormField>
+              <FormField label="Tampilan kode" required error={errors.codeDisplay?.message}>
+                {(a) => <Input {...a} {...register("codeDisplay")} placeholder="History of disorder" />}
+              </FormField>
             </div>
+          </FormSection>
 
-            <Field
-              label="Encounter ID"
-              required
-              error={errors.encounterId?.message}
-            >
-              <div className="flex">
-                <RefPrefix label="Encounter/" />
-                <input
-                  {...register("encounterId")}
-                  type="text"
-                  placeholder="UUID"
-                  className={`${cls(!!errors.encounterId)} rounded-l-none border-l-0 font-mono`}
-                  autoComplete="off"
-                />
-              </div>
-            </Field>
+          <FormSection
+            title="Waktu"
+            description="Efektif = saat penilaian dilakukan; dicatat = saat ditulis ke rekam medis. Jam dalam WITA."
+          >
+            <div className="flex items-center gap-2">
+              <Switch
+                id={sameId}
+                size="sm"
+                checked={sameTime}
+                onCheckedChange={(on) => {
+                  setSameTime(on);
+                  // Saat dilepas, mulai dari nilai efektif agar tidak melompat.
+                  if (!on) setValue("date", getValues("effectiveDateTime"), { shouldValidate: submitCount > 0 });
+                }}
+              />
+              <Label htmlFor={sameId} className="text-xs font-normal">
+                Waktu dicatat sama dengan waktu efektif
+              </Label>
+            </div>
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <Controller
+                control={control}
+                name="effectiveDateTime"
+                render={({ field }) => (
+                  <FormField label="Waktu efektif" required error={errors.effectiveDateTime?.message}>
+                    {(a) => (
+                      <DateTimeField {...a} ref={field.ref} value={field.value} onChange={field.onChange} onBlur={field.onBlur} />
+                    )}
+                  </FormField>
+                )}
+              />
+              <Controller
+                control={control}
+                name="date"
+                render={({ field }) => (
+                  <FormField
+                    label="Waktu dicatat"
+                    required
+                    hint={sameTime ? "Mengikuti waktu efektif" : undefined}
+                    error={sameTime ? undefined : errors.date?.message}
+                  >
+                    {(a) => (
+                      <DateTimeField
+                        {...a}
+                        ref={field.ref}
+                        value={sameTime ? effective : field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                        disabled={sameTime}
+                      />
+                    )}
+                  </FormField>
+                )}
+              />
+            </div>
+          </FormSection>
 
-            <Field
-              label="Assessor (Practitioner ID)"
-              required
-              error={errors.practitionerId?.message}
-            >
-              <div className="flex">
-                <RefPrefix label="Practitioner/" />
-                <input
-                  {...register("practitionerId")}
-                  type="text"
-                  placeholder="UUID"
-                  className={`${cls(!!errors.practitionerId)} rounded-l-none border-l-0 font-mono`}
-                  autoComplete="off"
-                />
-              </div>
-            </Field>
-          </Section>
+          <FormSection title="Referensi">
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField label="Pasien" required error={errors.patientId?.message}>
+                {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="ID IHS pasien" />}
+              </FormField>
+              <FormField label="Nama pasien" required error={errors.patientName?.message}>
+                {(a) => <Input {...a} {...register("patientName")} autoComplete="off" placeholder="Nama lengkap" />}
+              </FormField>
+            </div>
+            <FormField label="Kunjungan" required error={errors.encounterId?.message}>
+              {(a) => <RefInput {...a} prefix="Encounter/" {...register("encounterId")} placeholder="UUID Encounter" />}
+            </FormField>
+            <FormField label="Penilai (assessor)" required error={errors.practitionerId?.message}>
+              {(a) => <RefInput {...a} prefix="Practitioner/" {...register("practitionerId")} placeholder="ID IHS tenaga kesehatan" />}
+            </FormField>
+          </FormSection>
 
-          {/* Ringkasan klinis */}
-          <Section title="Ringkasan Klinis">
-            <Field
-              label="Summary"
-              hint="Opsional — narasi hasil penilaian"
+          <FormSection title="Ringkasan klinis">
+            <FormField
+              label="Ringkasan"
+              hint={
+                <span className={cn("tabular-nums", summaryLength > SUMMARY_MAX * 0.9 && "text-warning")}>
+                  Opsional · {fmt(summaryLength)} / {fmt(SUMMARY_MAX)} karakter
+                </span>
+              }
               error={errors.summary?.message}
             >
-              <textarea
-                {...register("summary")}
-                rows={5}
-                placeholder="Pasien datang dengan keluhan..."
-                className={`${cls(!!errors.summary)} resize-none leading-relaxed`}
-              />
-              <p className="text-[10px] text-slate-400 text-right">
-                Maks. 5000 karakter
-              </p>
-            </Field>
-          </Section>
-
-          <SubmitButton method={method} loading={loading} />
-        </form>
-      )}
-
-      {/* ── Raw JSON mode ── */}
-      {mode === "raw" && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium">
-              Raw JSON Payload
-            </span>
-            <button
-              type="button"
-              onClick={syncRaw}
-              className="text-[11px] text-teal-600 hover:text-teal-800 font-medium transition-colors"
-            >
-              ↩ Sync dari form
-            </button>
-          </div>
-
-          <form onSubmit={handleRawSubmit} className="space-y-2">
-            <textarea
-              value={rawJson}
-              onChange={(e) => {
-                setRawJson(e.target.value);
-                setRawError(null);
-              }}
-              rows={18}
-              placeholder='{"resourceType": "ClinicalImpression", ...}'
-              className={`w-full bg-slate-50 border rounded-xl px-4 py-3 text-xs font-mono text-slate-700 leading-relaxed resize-none focus:outline-none focus:ring-2 transition-all ${
-                rawError
-                  ? "border-red-300 focus:ring-red-300/40 focus:border-red-400"
-                  : "border-slate-200 focus:ring-teal-400/40 focus:border-teal-400"
-              }`}
-              spellCheck={false}
-              aria-label="Raw JSON payload ClinicalImpression"
-            />
-
-            {rawError && (
-              <p
-                className="flex items-center gap-1 text-[11px] text-red-600"
-                role="alert"
-              >
-                <ErrorIcon />
-                {rawError}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all ${
-                loading
-                  ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-                  : (SUBMIT_COLOR[method] ??
-                    "bg-slate-600 text-white hover:bg-slate-700")
-              }`}
-            >
-              {loading ? (
-                <>
-                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Mengirim...
-                </>
-              ) : (
-                <>
-                  <span className="font-mono font-bold text-xs">{method}</span>
-                  /ClinicalImpression
-                </>
+              {(a) => (
+                <Textarea
+                  {...a}
+                  {...register("summary")}
+                  rows={4}
+                  maxLength={SUMMARY_MAX}
+                  placeholder="Keluhan utama, riwayat penyakit, dan kesan klinis…"
+                  className="min-h-24 resize-y"
+                />
               )}
-            </button>
-          </form>
-        </div>
+            </FormField>
+          </FormSection>
+
+          <SubmitBar method={method} endpoint={needsId ? `${ENDPOINT}/{id}` : ENDPOINT} loading={loading}>
+            {submitCount > 0 && errorCount > 0 ? (
+              <span className="text-destructive">{errorCount} isian perlu diperbaiki</span>
+            ) : (
+              <>
+                Kolom bertanda <span className="text-destructive">*</span> wajib diisi
+              </>
+            )}
+          </SubmitBar>
+        </form>
+      ) : (
+        <form
+          noValidate
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleRawSubmit();
+          }}
+        >
+          {needsId && (
+            <FormField
+              label="ID ClinicalImpression"
+              required
+              hint="Diambil dari “id” di payload bila dikosongkan"
+              error={rawIdError ?? undefined}
+            >
+              {(a) => (
+                <Input
+                  {...a}
+                  {...ID_INPUT}
+                  ref={rawIdRef}
+                  value={rawId}
+                  onChange={(e) => {
+                    setRawId(e.target.value);
+                    setRawIdError(null);
+                  }}
+                  placeholder="UUID ClinicalImpression"
+                  className="font-mono text-xs md:text-xs"
+                />
+              )}
+            </FormField>
+          )}
+          <RawJsonEditor
+            ref={rawRef}
+            value={rawJson}
+            onChange={(v) => {
+              setRawJson(v);
+              setRawError(null);
+            }}
+            error={rawError}
+            onSyncFromForm={syncRaw}
+          />
+          <SubmitBar method={method} endpoint={needsId ? `${ENDPOINT}/{id}` : ENDPOINT} loading={loading} />
+        </form>
       )}
     </div>
   );
 }
 
 // ─────────────────────────────────────────────
-// Komponen utama — routing ke GET atau Mutation
+// Komponen utama
 // ─────────────────────────────────────────────
-
 export default function ClinicalImpressionForm({
   method,
-  loading,
   onSubmit,
+  loading,
   autofillRaw,
-}: ClinicalImpressionFormProps) {
+}: ResourceFormProps<ClinicalImpressionPayload>) {
   if (method === "GET") {
-    return (
-      <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />
-    );
+    return <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />;
   }
-
   return (
     <MutationForm
       method={method}

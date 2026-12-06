@@ -1,56 +1,73 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {
+  BanIcon,
+  CircleCheckIcon,
+  CircleDotIcon,
+  CirclePauseIcon,
+  FilePenLineIcon,
+  ListIcon,
+} from "lucide-react";
 import { Controller, useForm, type Resolver } from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
 import type { CarePlanFormValues, CarePlanGetValues } from "@/app/lib/schemas/careplan.schemas";
 import { carePlanFormSchema, carePlanGetSchema } from "@/app/lib/schemas/careplan.schemas";
 import type { CarePlanPayload } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
+import { nowWallClock, wallClockToIso } from "@/app/lib/datetime-wita";
 import { safeJsonParse, safeJsonStringify } from "@/app/lib/utils/security";
+import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
+import { DateTimeField } from "@/app/components/modules/form/DateTimeField";
 import { FormField } from "@/app/components/modules/form/FormField";
 import { FormSection } from "@/app/components/modules/form/FormSection";
 import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
 import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
 import { RefInput } from "@/app/components/modules/form/RefInput";
 import { SubmitBar } from "@/app/components/modules/form/SubmitBar";
+import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/form/types";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-
-/** Payload yang di-autofill dari panel SIMGOS (Raw JSON). */
-type AutofillRaw = { json: string; nonce: number } | null;
-
-interface CarePlanFormProps {
-  method: HttpMethod;
-  onSubmit: (params: {
-    payload?: CarePlanPayload;
-    resourceId?: string;
-    queryParams?: Record<string, string | undefined>;
-  }) => void;
-  loading: boolean;
-  /** Bila di-set (nonce berubah), form beralih ke JSON mentah & terisi payload. */
-  autofillRaw?: AutofillRaw;
-}
 
 const ENDPOINT = "/CarePlan";
 
-const STATUS_OPTIONS = [
-  { value: "active", label: "Active — sedang berjalan" },
-  { value: "draft", label: "Draft — rancangan" },
-  { value: "on-hold", label: "On hold — ditunda" },
-  { value: "completed", label: "Completed — selesai" },
-  { value: "revoked", label: "Revoked — dibatalkan" },
-] as const;
+type Status = CarePlanFormValues["status"];
+type Intent = CarePlanFormValues["intent"];
 
-const INTENT_OPTIONS = [
-  { value: "plan", label: "Plan" },
-  { value: "proposal", label: "Proposal" },
-  { value: "order", label: "Order" },
-  { value: "option", label: "Option" },
-] as const;
+const STATUS_OPTIONS: readonly ChoiceOption<Status>[] = [
+  { value: "active", label: "Aktif", icon: CircleDotIcon },
+  { value: "draft", label: "Rancangan", icon: FilePenLineIcon },
+  { value: "on-hold", label: "Ditunda", icon: CirclePauseIcon },
+  { value: "completed", label: "Selesai", icon: CircleCheckIcon },
+  { value: "revoked", label: "Dibatalkan", icon: BanIcon },
+];
+
+const STATUS_HINT: Record<Status, string> = {
+  active: "active — rencana sedang berjalan",
+  draft: "draft — masih rancangan, belum berlaku",
+  "on-hold": "on-hold — ditunda sementara",
+  completed: "completed — rencana sudah tuntas",
+  revoked: "revoked — dibatalkan sebelum tuntas",
+};
+
+const INTENT_OPTIONS: readonly ChoiceOption<Intent>[] = [
+  { value: "plan", label: "Rencana" },
+  { value: "proposal", label: "Usulan" },
+  { value: "order", label: "Perintah" },
+  { value: "option", label: "Opsi" },
+];
+
+const INTENT_HINT: Record<Intent, string> = {
+  plan: "plan — rencana yang akan dijalankan",
+  proposal: "proposal — usulan, belum diputuskan",
+  order: "order — perintah yang harus dijalankan",
+  option: "option — salah satu pilihan rencana",
+};
+
+const GET_STATUS_OPTIONS: readonly ChoiceOption<"" | Status>[] = [
+  { value: "", label: "Semua", icon: ListIcon },
+  ...STATUS_OPTIONS,
+];
 
 // Atribut untuk input ID/kode: jangan dikoreksi/dikapitalisasi otomatis.
 const ID_INPUT = {
@@ -74,10 +91,12 @@ function GetForm({
 }) {
   const {
     register,
+    control,
     handleSubmit,
     formState: { errors },
   } = useForm<CarePlanGetValues>({
     resolver: yupResolver(carePlanGetSchema) as unknown as Resolver<CarePlanGetValues>,
+    defaultValues: { carePlanId: "", status: "", patientId: "" },
   });
 
   const onValid = (data: CarePlanGetValues) => {
@@ -91,31 +110,38 @@ function GetForm({
   };
 
   return (
-    <form onSubmit={handleSubmit(onValid)} noValidate className="space-y-5">
+    <search aria-label="Cari CarePlan" className="block">
+    <form onSubmit={handleSubmit(onValid)} noValidate className="@container/form space-y-5">
       <FormSection title="Parameter pencarian" description="Isi ID untuk mengambil satu CarePlan, atau saring dengan status & pasien.">
         <FormField label="ID CarePlan" hint="Opsional — kosongkan untuk mencari" error={errors.carePlanId?.message}>
           {(a) => <Input {...a} {...ID_INPUT} {...register("carePlanId")} placeholder="UUID CarePlan" className="font-mono text-xs md:text-xs" />}
         </FormField>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <FormField label="Status" error={errors.status?.message}>
-            {(a) => (
-              <NativeSelect {...a} {...register("status")} className="w-full">
-                <NativeSelectOption value="">Semua status</NativeSelectOption>
-                {STATUS_OPTIONS.map((o) => (
-                  <NativeSelectOption key={o.value} value={o.value}>
-                    {o.label}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            )}
-          </FormField>
-          <FormField label="Pasien" error={errors.patientId?.message}>
-            {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="UUID" />}
-          </FormField>
-        </div>
+        <Controller
+          control={control}
+          name="status"
+          render={({ field }) => (
+            <FormField label="Status" error={errors.status?.message}>
+              {(a) => (
+                <ChoiceField
+                  {...a}
+                  ref={field.ref}
+                  variant="pills"
+                  options={GET_STATUS_OPTIONS}
+                  value={field.value ?? ""}
+                  onChange={field.onChange}
+                  onBlur={field.onBlur}
+                />
+              )}
+            </FormField>
+          )}
+        />
+        <FormField label="Pasien" error={errors.patientId?.message}>
+          {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="UUID" />}
+        </FormField>
       </FormSection>
       <SubmitBar method="GET" endpoint={ENDPOINT} loading={loading} />
     </form>
+    </search>
   );
 }
 
@@ -175,7 +201,8 @@ function MutationForm({
       patientName: "",
       encounterId: "",
       practitionerId: "",
-      created: new Date().toISOString().slice(0, 16),
+      // Jam dinding WITA (bukan UTC) — dikonversi di buildPayload.
+      created: nowWallClock(),
       carePlanId: "",
     },
   });
@@ -199,7 +226,7 @@ function MutationForm({
     ],
     subject: { reference: `Patient/${data.patientId}`, display: data.patientName },
     encounter: { reference: `Encounter/${data.encounterId}` },
-    created: new Date(data.created).toISOString(),
+    created: wallClockToIso(data.created) ?? data.created,
     author: { reference: `Practitioner/${data.practitionerId}` },
   });
 
@@ -254,7 +281,7 @@ function MutationForm({
       </div>
 
       {mode === "form" ? (
-        <form onSubmit={handleSubmit(onValidForm)} noValidate className="space-y-5">
+        <form onSubmit={handleSubmit(onValidForm)} noValidate className="@container/form space-y-5">
           {needsId && (
             <FormSection title="Identifikasi">
               <FormField label="ID CarePlan" required hint={UUID_HINT} error={errors.carePlanId?.message}>
@@ -269,53 +296,52 @@ function MutationForm({
             <FormField label="Judul" required error={errors.title?.message}>
               {(a) => <Input {...a} {...register("title")} placeholder="Mis. Perencanaan Pemulangan Pasien" />}
             </FormField>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <FormField label="Status" required error={errors.status?.message}>
-                {(a) => (
-                  <NativeSelect {...a} {...register("status")} className="w-full">
-                    {STATUS_OPTIONS.map((o) => (
-                      <NativeSelectOption key={o.value} value={o.value}>
-                        {o.label}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                )}
-              </FormField>
-              <FormField label="Tanggal dibuat" required error={errors.created?.message}>
-                {(a) => <Input {...a} type="datetime-local" {...register("created")} className="tabular-nums" />}
-              </FormField>
-            </div>
+            <Controller
+              control={control}
+              name="status"
+              render={({ field }) => (
+                <FormField label="Status" required hint={STATUS_HINT[field.value]} error={errors.status?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      variant="pills"
+                      options={STATUS_OPTIONS}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
+              )}
+            />
             <Controller
               control={control}
               name="intent"
               render={({ field }) => (
-                <fieldset className="space-y-2" aria-describedby={errors.intent ? "intent-error" : undefined}>
-                  <legend className="text-xs font-medium">
-                    Intent <span aria-hidden className="text-destructive">*</span>
-                    <span className="sr-only">(wajib)</span>
-                  </legend>
-                  <RadioGroup
-                    ref={field.ref}
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    className="flex flex-wrap gap-x-4 gap-y-2"
-                    aria-invalid={errors.intent ? true : undefined}
-                  >
-                    {INTENT_OPTIONS.map((o) => (
-                      <div key={o.value} className="flex items-center gap-2">
-                        <RadioGroupItem value={o.value} id={`intent-${o.value}`} />
-                        <Label htmlFor={`intent-${o.value}`} className="text-sm font-normal">
-                          {o.label}
-                        </Label>
-                      </div>
-                    ))}
-                  </RadioGroup>
-                  {errors.intent && (
-                    <p id="intent-error" role="alert" className="text-xs text-destructive">
-                      {errors.intent.message}
-                    </p>
+                <FormField label="Intent" required hint={INTENT_HINT[field.value]} error={errors.intent?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      options={INTENT_OPTIONS}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    />
                   )}
-                </fieldset>
+                </FormField>
+              )}
+            />
+            <Controller
+              control={control}
+              name="created"
+              render={({ field }) => (
+                <FormField label="Tanggal dibuat" required error={errors.created?.message} className="@md/form:max-w-72">
+                  {(a) => (
+                    <DateTimeField {...a} ref={field.ref} value={field.value} onChange={field.onChange} onBlur={field.onBlur} />
+                  )}
+                </FormField>
               )}
             />
             <FormField label="Deskripsi" hint="Maks. 2.000 karakter" error={errors.description?.message}>
@@ -326,7 +352,7 @@ function MutationForm({
           </FormSection>
 
           <FormSection title="Kategori (SNOMED CT)">
-            <div className="grid gap-3 sm:grid-cols-[10rem_1fr]">
+            <div className="grid gap-3 @md/form:grid-cols-[10rem_1fr]">
               <FormField label="Kode" required hint="6–18 digit" error={errors.categoryCode?.message}>
                 {(a) => (
                   <Input {...a} {...ID_INPUT} {...register("categoryCode")} inputMode="numeric" placeholder="736372004" className="font-mono text-xs md:text-xs" />
@@ -339,7 +365,7 @@ function MutationForm({
           </FormSection>
 
           <FormSection title="Referensi">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 @md/form:grid-cols-2">
               <FormField label="Pasien" required error={errors.patientId?.message}>
                 {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="ID IHS pasien" />}
               </FormField>
@@ -415,7 +441,7 @@ function MutationForm({
 // ─────────────────────────────────────────────
 // Komponen utama
 // ─────────────────────────────────────────────
-export default function CarePlanForm({ method, onSubmit, loading, autofillRaw }: CarePlanFormProps) {
+export default function CarePlanForm({ method, onSubmit, loading, autofillRaw }: ResourceFormProps<CarePlanPayload>) {
   if (method === "GET") {
     return <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />;
   }

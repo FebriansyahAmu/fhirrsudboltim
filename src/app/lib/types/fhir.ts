@@ -388,7 +388,7 @@ export interface FhirOperationOutcome {
 export type ClinicalImpressionStatus =
   | "in-progress"
   | "completed"
-  | "enteered-in-error";
+  | "entered-in-error";
 
 /**
  * Payload ClinicalImpression yang dikirim ke Satu Sehat.

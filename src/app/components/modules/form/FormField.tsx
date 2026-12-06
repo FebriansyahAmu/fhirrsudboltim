@@ -4,6 +4,9 @@ import { useId, type ReactNode } from "react";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { cn } from "@/lib/utils";
 
+/** Id label sebuah field — untuk kontrol non-input (grup radio, pemicu popover) via aria-labelledby. */
+export const labelIdOf = (controlId: string) => `${controlId}-label`;
+
 export interface FieldControlProps {
   id: string;
   "aria-invalid"?: true;
@@ -33,7 +36,7 @@ export function FormField({ label, required, hint, error, className, children }:
 
   return (
     <Field data-invalid={error ? true : undefined} className={cn("gap-1.5", className)}>
-      <FieldLabel htmlFor={id} className="gap-1 text-xs">
+      <FieldLabel id={labelIdOf(id)} htmlFor={id} className="gap-1 text-xs">
         {label}
         {required && (
           <>

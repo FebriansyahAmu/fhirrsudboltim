@@ -10,20 +10,7 @@ import {
   type SyncFilter,
   type SyncListResponse,
 } from "@/app/lib/ihs/sync-client";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectSeparator,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -36,6 +23,23 @@ const STATUS: { value: SyncFilter; label: string; hint: string }[] = [
 ];
 
 const ALL_NOTES = "semua";
+const NO_NOTES = "tanpa";
+
+/** Warna ikon tanda (selaras MarkBadge) — literal agar kelasnya terbangkitkan. */
+const MARK_TEXT: Record<(typeof MARKS)[number], string> = {
+  merah: "text-destructive",
+  kuning: "text-warning",
+  hijau: "text-success",
+  biru: "text-info",
+};
+
+function NoteCount({ n }: { n: number | undefined }) {
+  return (
+    <span className="text-[11px] text-muted-foreground tabular-nums group-data-[state=on]/toggle:font-semibold group-data-[state=on]/toggle:text-primary">
+      {n == null ? "–" : fmt(n)}
+    </span>
+  );
+}
 
 const fmt = (n: number) => n.toLocaleString("id-ID");
 
@@ -50,11 +54,12 @@ interface SyncToolbarProps {
 }
 
 /**
- * Saringan daftar: status kirim (dengan jumlah), tanggal, catatan, dan
- * sembunyikan bercatatan. Semua perubahan kembali ke halaman 1.
+ * Saringan daftar: status kirim (dengan jumlah), tanggal, dan satu baris chip
+ * catatan (semua · tanpa catatan · ada catatan · per tanda). Semua perubahan
+ * kembali ke halaman 1.
  */
 export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }: SyncToolbarProps) {
-  const hideId = useId();
+  const noteLabelId = useId();
   const summary = data?.summary;
   const noteCounts = data?.noteCounts;
   const hiddenCount = data?.hideNoted ? countForFilter(data.notedHidden, query.filter) : 0;
@@ -65,8 +70,19 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
     onChange({ ...patch, page: 1 });
   };
 
+  // Satu saringan catatan: "tanpa" = sembunyikan bercatatan (noted=exclude),
+  // selain itu mode bercatatan server — keduanya saling eksklusif.
+  const noteValue = query.hideNoted ? NO_NOTES : query.note || ALL_NOTES;
+  const setNote = (v: string) =>
+    set(
+      v === NO_NOTES
+        ? { hideNoted: true, note: "" }
+        : { hideNoted: false, note: v === ALL_NOTES ? "" : v },
+    );
+
   return (
-    <div className="space-y-2">
+    // <search>: landmark untuk kontrol saringan (div bila peramban belum kenal → `block`).
+    <search aria-label="Saring daftar" className="block space-y-2">
       <div className="-mx-1 overflow-x-auto px-1 pb-0.5">
         <ToggleGroup
           type="single"
@@ -104,70 +120,65 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
           />
         )}
 
-        <Select
-          value={query.note || ALL_NOTES}
-          disabled={busy}
-          onValueChange={(v) => set({ note: v === ALL_NOTES ? "" : v, hideNoted: false })}
-        >
-          <SelectTrigger
-            size="sm"
-            aria-label="Saring catatan"
-            className={cn("min-w-36", query.note && "bg-accent text-accent-foreground hover:bg-accent/70")}
-          >
-            <StickyNoteIcon aria-hidden className="size-3.5 text-muted-foreground" />
-            <SelectValue>
-              {query.note === ""
-                ? "Semua catatan"
-                : query.note === "ada"
-                  ? "Ada catatan"
-                  : (MARK_META[query.note as keyof typeof MARK_META]?.label ?? query.note)}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent position="popper" align="start">
-            <SelectItem value={ALL_NOTES}>Semua catatan</SelectItem>
-            <SelectSeparator />
-            <SelectGroup>
-              <SelectLabel>Hanya bercatatan</SelectLabel>
-              <SelectItem value="ada">
+        <div className="flex max-w-full min-w-0 items-center gap-2">
+          <span id={noteLabelId} className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+            <StickyNoteIcon aria-hidden className="size-3.5" />
+            <span className="@max-sm/sync:sr-only">Catatan</span>
+          </span>
+          <div className="-my-1 min-w-0 overflow-x-auto py-1">
+            <ToggleGroup
+              type="single"
+              variant="segmented"
+              size="sm"
+              value={noteValue}
+              onValueChange={(v) => v && setNote(v)}
+              aria-labelledby={noteLabelId}
+              className="w-max"
+            >
+              <ToggleGroupItem value={ALL_NOTES} aria-disabled={busy || undefined} className="px-2.5 aria-disabled:opacity-60">
+                Semua
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value={NO_NOTES}
+                aria-disabled={busy || undefined}
+                title="Sembunyikan baris bercatatan (catatan apa pun)"
+                className="gap-1.5 px-2.5 aria-disabled:opacity-60"
+              >
+                <EyeOffIcon aria-hidden data-icon="inline-start" />
+                Tanpa catatan
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="ada"
+                aria-disabled={busy || undefined}
+                title="Hanya baris yang punya catatan"
+                className="gap-1.5 px-2.5 aria-disabled:opacity-60"
+              >
                 Ada catatan
-                <span className="text-xs text-muted-foreground tabular-nums">{fmt(noteCounts?.total ?? 0)}</span>
-              </SelectItem>
-              {MARKS.map((m) => {
+                <NoteCount n={noteCounts?.total} />
+              </ToggleGroupItem>
+              {MARKS.filter((m) => (noteCounts?.[m] ?? 0) > 0 || query.note === m).map((m) => {
                 const meta = MARK_META[m];
                 const Icon = meta.icon;
                 return (
-                  <SelectItem key={m} value={m}>
-                    <Icon aria-hidden className={cn("size-3.5", meta.className.split(" ").find((c) => c.startsWith("text-")))} />
+                  <ToggleGroupItem
+                    key={m}
+                    value={m}
+                    aria-disabled={busy || undefined}
+                    title={`Hanya tanda “${meta.label}”`}
+                    className="gap-1.5 px-2.5 aria-disabled:opacity-60"
+                  >
+                    <Icon aria-hidden data-icon="inline-start" className={MARK_TEXT[m]} />
                     {meta.label}
-                    <span className="text-xs text-muted-foreground tabular-nums">{fmt(noteCounts?.[m] ?? 0)}</span>
-                  </SelectItem>
+                    <NoteCount n={noteCounts?.[m]} />
+                  </ToggleGroupItem>
                 );
               })}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-
-        <div
-          className={cn(
-            "flex h-7 items-center gap-2 rounded-lg bg-muted px-2.5 transition-colors motion-reduce:transition-none",
-            query.hideNoted && "bg-accent text-accent-foreground",
-          )}
-        >
-          <Switch
-            id={hideId}
-            size="sm"
-            checked={query.hideNoted}
-            disabled={busy}
-            onCheckedChange={(v) => set({ hideNoted: v, note: v ? "" : query.note })}
-          />
-          <Label htmlFor={hideId} className="text-xs font-normal">
-            <EyeOffIcon aria-hidden className="size-3.5 text-muted-foreground" />
-            Sembunyikan bercatatan
-          </Label>
+            </ToggleGroup>
+          </div>
           {query.hideNoted && hiddenCount > 0 && (
-            <Badge variant="secondary" className="h-4 px-1.5 text-[10px] tabular-nums">
-              {fmt(hiddenCount)} tersembunyi
-            </Badge>
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              {fmt(hiddenCount)} disembunyikan
+            </span>
           )}
         </div>
 
@@ -190,6 +201,6 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
           <TooltipContent>{busy ? "Dikunci selama pengiriman" : "Muat ulang daftar"}</TooltipContent>
         </Tooltip>
       </div>
-    </div>
+    </search>
   );
 }
