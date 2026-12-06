@@ -9,12 +9,27 @@
  */
 
 import * as Yup from "yup";
+import { parseWallClock } from "@/app/lib/datetime-wita";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Kode diagnosis — ICD-10 ("K35.8", "R10.0", "E11") atau SNOMED (angka). */
-const CODE_REGEX = /^[A-Za-z0-9.\-]{1,20}$/;
+/** Kode ICD-10: huruf + 2 angka, subkategori opsional ("E11", "K35.8", "S72.00"). */
+const ICD10_REGEX = /^[A-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$/;
+/** Konsep SNOMED CT: 6–18 digit. */
+const SNOMED_REGEX = /^[0-9]{6,18}$/;
+
+/** Jam dinding WITA "YYYY-MM-DDTHH:mm" dari DateTimeField — wajib bila waktu disertakan. */
+const optionalWallClock = (label: string) =>
+  Yup.string()
+    .default("")
+    .when("withTime", {
+      is: true,
+      then: (s) =>
+        s
+          .required(`${label} wajib diisi`)
+          .test("wall-clock", `${label} tidak valid`, (v) => parseWallClock(v) !== null),
+    });
 
 const optionalUuid = (label: string) =>
   Yup.string()
@@ -56,9 +71,14 @@ export const conditionFormSchema = Yup.object({
     .required("Sistem kode wajib dipilih"),
 
   codeValue: Yup.string()
+    .trim()
     .required("Kode diagnosis wajib diisi")
-    .matches(CODE_REGEX, "Kode diagnosis tidak valid (huruf/angka/titik)")
-    .trim(),
+    .when("codeSystem", {
+      is: "snomed",
+      then: (s) => s.matches(SNOMED_REGEX, "Kode SNOMED CT berupa 6–18 digit angka"),
+      otherwise: (s) =>
+        s.matches(ICD10_REGEX, "Format ICD-10: huruf + 2 angka, subkategori setelah titik (mis. K35.8)"),
+    }),
 
   codeDisplay: Yup.string()
     .required("Nama diagnosis wajib diisi")
@@ -66,19 +86,35 @@ export const conditionFormSchema = Yup.object({
     .trim(),
 
   // Referensi Pasien
-  subjectPatientId: Yup.string().required("Patient ID wajib diisi").trim(),
+  subjectPatientId: Yup.string().required("Pasien wajib diisi").trim(),
   subjectDisplay: Yup.string()
     .required("Nama pasien wajib diisi")
     .max(200, "Nama pasien maksimal 200 karakter")
     .trim(),
 
   // Referensi Encounter — Condition dikirim dalam konteks kunjungan
-  encounterId: Yup.string().required("Encounter ID wajib diisi").trim(),
+  encounterId: Yup.string().required("Kunjungan wajib diisi").trim(),
   encounterDisplay: Yup.string()
     .optional()
     .default(undefined)
-    .max(300, "Display encounter maksimal 300 karakter")
+    .max(300, "Keterangan kunjungan maksimal 300 karakter")
     .trim(),
+
+  // Waktu (opsional) — onsetDateTime & recordedDate, jam dinding WITA.
+  withTime: Yup.boolean().default(false),
+  onsetDateTime: optionalWallClock("Waktu mulai"),
+  recordedDate: optionalWallClock("Waktu dicatat").when(["withTime", "onsetDateTime"], {
+    is: (withTime: boolean, onset: string) => withTime && parseWallClock(onset) !== null,
+    then: (s) =>
+      s.test(
+        "after-onset",
+        "Waktu dicatat tidak boleh sebelum waktu mulai",
+        // Format sama & zona sama → urutan string = urutan waktu.
+        function (v) {
+          return !v || v >= (this.parent as { onsetDateTime: string }).onsetDateTime;
+        },
+      ),
+  }),
 });
 
 export type ConditionFormValues = {
@@ -98,6 +134,10 @@ export type ConditionFormValues = {
   subjectDisplay: string;
   encounterId: string;
   encounterDisplay?: string;
+  /** Sertakan onsetDateTime & recordedDate di payload. */
+  withTime: boolean;
+  onsetDateTime: string;
+  recordedDate: string;
 };
 
 // ─────────────────────────────────────────────

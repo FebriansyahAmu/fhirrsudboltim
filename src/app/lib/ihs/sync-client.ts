@@ -133,6 +133,11 @@ export interface ListQuery {
   from: string | null;
   to: string | null;
   hideNoted: boolean;
+  /**
+   * Cari awalan key/kolom cari (mis. No. Pendaftaran), alfanumerik. Server
+   * mengabaikan saringan catatan selama pencarian aktif.
+   */
+  key: string;
 }
 
 export function listUrl(module: string, q: ListQuery): string {
@@ -141,6 +146,7 @@ export function listUrl(module: string, q: ListQuery): string {
   if (q.from) sp.set("from", q.from);
   if (q.to) sp.set("to", q.to);
   if (q.hideNoted) sp.set("noted", "exclude");
+  if (q.key) sp.set("key", q.key);
   return `/api/ihs/${encodeURIComponent(module)}?${sp}`;
 }
 

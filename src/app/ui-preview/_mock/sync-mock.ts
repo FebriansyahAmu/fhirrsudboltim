@@ -26,10 +26,15 @@ export interface MockModuleConfig {
   offset: number;
 }
 
+type MockColumns = { label: string; type: string }[];
+
 export interface MockResourceConfig {
   resourceType: string;
   keyLabel: string;
-  columns: { label: string; type: string }[];
+  /** Kolom pencarian (seperti `searchCol` registry); default key baris. */
+  search?: { label: string; by: "key" | "nopen" };
+  /** Kolom tabel — sama untuk semua modul, atau per modul. */
+  columns: MockColumns | ((module: string) => MockColumns);
   modules: Record<string, MockModuleConfig>;
   /** Nilai sel per kolom (urutan sama dengan `columns`). */
   cells: (row: MockRow, module: string) => (string | null)[];
@@ -137,6 +142,8 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
     };
   });
 
+  const columnsOf = (mod: string) => (typeof cfg.columns === "function" ? cfg.columns(mod) : cfg.columns);
+
   const toRow = (r: MockRow, mod: string): SyncRow => {
     const values = cfg.cells(r, mod);
     return {
@@ -147,7 +154,7 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       waitingRef: r.state === "waiting",
       waitingFor: r.state === "waiting" ? ["Encounter"] : undefined,
       satuSehatId: r.id,
-      cells: cfg.columns.map((c, i) => ({ label: c.label, value: values[i] ?? null, type: c.type })) as SyncRow["cells"],
+      cells: columnsOf(mod).map((c, i) => ({ label: c.label, value: values[i] ?? null, type: c.type })) as SyncRow["cells"],
     };
   };
 
@@ -155,14 +162,17 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
     const db = DB[mod];
     const filter = (sp.get("filter") ?? "semua") as SyncListResponse["filter"];
     const page = Math.max(1, Number(sp.get("page") ?? 1));
-    const note = sp.get("note") ?? "";
+    const key = sp.get("key") ?? "";
+    // Seperti server: pencarian key mengabaikan mode bercatatan.
+    const note = key ? "" : (sp.get("note") ?? "");
     const excl = sp.get("noted") === "exclude";
+    const searchBy = cfg.search?.by ?? "key";
     const from = sp.get("from")?.replace(/-/g, "").slice(2);
     const to = (sp.get("to") ?? sp.get("from"))?.replace(/-/g, "").slice(2);
 
     let rows = db.rows.filter((r) => {
       const d = r.nopen.slice(0, 6);
-      return (!from || d >= from) && (!to || d <= to);
+      return (!from || d >= from) && (!to || d <= to) && (!key || r[searchBy].startsWith(key));
     });
     const notedRows = rows.filter((r) => db.notes[r.key]);
     if (excl) rows = rows.filter((r) => !db.notes[r.key]);
@@ -183,7 +193,8 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       module: mod,
       resourceType: cfg.resourceType,
       keyLabel: cfg.keyLabel,
-      columns: cfg.columns,
+      searchLabel: cfg.search?.label ?? cfg.keyLabel,
+      columns: columnsOf(mod),
       summary,
       filter,
       page,
