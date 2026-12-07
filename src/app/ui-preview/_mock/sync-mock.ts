@@ -40,6 +40,8 @@ export interface MockResourceConfig {
   cells: (row: MockRow, module: string) => (string | null)[];
   /** Payload FHIR untuk pratinjau/autofill baris. */
   payload: (row: MockRow, module: string) => Record<string, unknown>;
+  /** Field tambahan respons payload (mis. `destale`, `enriched`) — menimpa bawaan. */
+  payloadExtra?: (row: MockRow, module: string) => Record<string, unknown> | undefined;
   /** Isi ringkas payload log riwayat. */
   logPayload: (i: number) => Record<string, unknown>;
   /** Query contoh untuk log GET, mis. "status=active". */
@@ -262,6 +264,7 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
         resourceType: cfg.resourceType,
         enriched: row.state === "ready" ? ["subject"] : undefined,
         payload: { resourceType: cfg.resourceType, ...(row.id ? { id: row.id } : {}), ...cfg.payload(row, mod) },
+        ...cfg.payloadExtra?.(row, mod),
       });
     }
 

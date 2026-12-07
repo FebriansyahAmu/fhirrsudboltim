@@ -91,6 +91,24 @@ export interface PayloadResponse {
   missing?: string[];
   /** Field yang dilengkapi otomatis server-side (mis. Encounter.participant/DPJP). */
   enriched?: string[];
+  /** Composition: `section` dirakit ulang dari id terkini (lihat composition-section.ts). */
+  destale?: DestaleInfo;
+}
+
+/**
+ * Info de-stale Composition: `section` dirakit ulang dari id terkini (buang
+ * entry null / section kosong). `original` = section tersimpan apa adanya, agar
+ * form bisa kembali ke versi asli tanpa fetch ulang.
+ */
+export interface DestaleInfo {
+  original: unknown;
+  /** Ringkasan perubahan berbahasa Indonesia dari server. */
+  changes: string[];
+  /** Judul section yang pulih (kosong di asli → berisi). */
+  recovered: string[];
+  /** Judul section yang tetap kosong (diisi placeholder / dibuang). */
+  emptied: string[];
+  nullRefsRemoved: number;
 }
 
 /** Label ramah untuk field yang dilengkapi otomatis server-side (enriched). */
@@ -99,6 +117,7 @@ export const ENRICHED_LABEL: Record<string, string> = {
   patient: "Pasien (patient)",
   participant: "DPJP (participant)",
   encounter: "Encounter (ranap)",
+  section: "Section (dirakit ulang)",
 };
 
 /** Jumlah baris untuk filter aktif (cermin countForFilter di server). */

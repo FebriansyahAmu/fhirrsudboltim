@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import DateRangePicker from "./DateRangePicker";
-import { SYNC_BATCH } from "@/app/lib/ihs/sync-client";
+import { SYNC_BATCH, type DestaleInfo } from "@/app/lib/ihs/sync-client";
 import {
   LuChevronDown,
   LuDatabase,
@@ -126,18 +126,6 @@ interface SyncResponse {
   supportsDate?: boolean;
   dateFrom?: string | null;
   dateTo?: string | null;
-}
-/**
- * Info de-stale Composition: `section` dirakit ulang dari id terkini (buang
- * entry null / section kosong). `original` = section tersimpan apa adanya, agar
- * form bisa REVERT tanpa fetch ulang.
- */
-export interface DestaleInfo {
-  original: unknown;
-  changes: string[];
-  recovered: string[];
-  emptied: string[];
-  nullRefsRemoved: number;
 }
 
 interface PayloadResponse {

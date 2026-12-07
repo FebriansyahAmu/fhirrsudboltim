@@ -11,7 +11,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import ApiMethodTabs from "@/app/components/modules/ApiMethodTabs";
-import type { AutofillRaw, ResourceFormProps, ResourceSubmitParams } from "@/app/components/modules/form/types";
+import type {
+  AutofillRaw,
+  PayloadSource,
+  ResourceFormProps,
+  ResourceSubmitParams,
+} from "@/app/components/modules/form/types";
 import { PageHeader } from "@/app/components/common/PageHeader";
 import { SyncKindPanel, type SyncKind } from "@/app/components/sync/SyncKindPanel";
 import DeliveryLogTable from "@/app/components/ui/DeliveryLogTable";
@@ -105,11 +110,11 @@ export function ResourceModuleView<P>({
 
   // "Gunakan di form" → tab Kirim manual, POST + JSON mentah, fokus ke judul form.
   const handleUsePayload = useCallback(
-    (payload: unknown, src: { module: string; key: string }) => {
+    (payload: unknown, { module, key, destale }: PayloadSource) => {
       setMethod("POST");
       resetResponse();
-      setSource(src);
-      setAutofillRaw({ json: JSON.stringify(payload, null, 2), nonce: Date.now() });
+      setSource({ module, key });
+      setAutofillRaw({ json: JSON.stringify(payload, null, 2), nonce: Date.now(), destale: destale ?? null });
       focusOnSwitch.current = true;
       setTab("manual");
     },

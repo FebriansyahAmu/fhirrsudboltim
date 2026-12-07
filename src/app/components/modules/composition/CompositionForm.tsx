@@ -1,128 +1,90 @@
-/**
- * components/modules/composition/CompositionForm.tsx
- *
- * Form untuk resource Composition (Resume Medis / discharge summary).
- * Composition adalah dokumen FHIR yang kompleks (section bertingkat), sehingga
- * alur utamanya adalah AUTOFILL dari panel SIMGOS → Raw JSON. Form menyediakan:
- *   - GET  : parameter pencarian (id / subject / status)
- *   - POST/PUT/PATCH : editor Raw JSON (terisi dari autofill panel)
- *
- * Pola visual konsisten dengan ClinicalImpressionForm.tsx.
- */
-
 "use client";
 
-import { useEffect, useState } from "react";
-import { LuSparkles, LuRotateCcw } from "react-icons/lu";
-
+import { useEffect, useRef, useState } from "react";
+import { CircleAlertIcon, LayersIcon, ListChecksIcon, PencilLineIcon, RotateCcwIcon, TriangleAlertIcon } from "lucide-react";
+import { Controller, useForm, type FieldErrors, type Resolver } from "react-hook-form";
+import { yupResolver } from "@hookform/resolvers/yup";
+import {
+  compositionFormSchema,
+  compositionGetSchema,
+  type CompositionFormValues,
+  type CompositionGetValues,
+  type CompositionStatus,
+} from "@/app/lib/schemas/composition.schema";
 import type { CompositionPayload } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
-import type { DestaleInfo } from "@/app/components/ihs/ModuleSyncPanel";
-import { safeJsonParse } from "@/app/lib/utils/security";
+import type { DestaleInfo } from "@/app/lib/ihs/sync-client";
+import { nowWallClock, wallClockToIso } from "@/app/lib/datetime-wita";
+import { safeJsonParse, safeJsonStringify } from "@/app/lib/utils/security";
+import { useReturnFocus } from "@/app/components/common/use-return-focus";
+import { DestaleSummary } from "@/app/components/sync/DestaleSummary";
+import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
+import { DateTimeField } from "@/app/components/modules/form/DateTimeField";
+import { FormField } from "@/app/components/modules/form/FormField";
+import { FormSection } from "@/app/components/modules/form/FormSection";
+import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
+import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
+import { RefInput } from "@/app/components/modules/form/RefInput";
+import { SubmitBar } from "@/app/components/modules/form/SubmitBar";
+import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/form/types";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogMedia,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { buildSectionViews, type SectionView } from "./composition-doc";
+import {
+  CATEGORY,
+  DEFAULT_TYPE,
+  LOINC_SYSTEM,
+  ORG_ID,
+  STATUS_HINT,
+  STATUS_OPTIONS,
+  identifierSystem,
+} from "./composition-options";
+import { DocumentOutline, useCompositionOutline } from "./DocumentOutline";
+import { EMPTY_SECTION, SectionsField } from "./SectionsField";
 
-type AutofillRaw = {
-  json: string;
-  nonce: number;
-  destale?: DestaleInfo | null;
-} | null;
+const ENDPOINT = "/Composition";
 
-// Div placeholder yang ditulis server saat mode "fill" (section kosong).
-// Dipakai untuk menurunkan tampilan "Ringkas" (buang section placeholder) di
-// sisi klien dari payload "Lengkap", tanpa fetch ulang.
-const PLACEHOLDER_DIV = "Tidak ada data pada bagian ini.";
+// Atribut untuk input ID/kode: jangan dikoreksi/dikapitalisasi otomatis.
+const ID_INPUT = {
+  autoComplete: "off",
+  autoCorrect: "off",
+  autoCapitalize: "off",
+  spellCheck: false,
+} as const;
 
-type AnySec = Record<string, unknown>;
-
-/** True bila section hanya berisi narasi placeholder (bukan data nyata). */
-function isPlaceholderText(sec: AnySec): boolean {
-  const t = sec.text as AnySec | undefined;
-  return !!t && typeof t === "object" && (t as AnySec).div === PLACEHOLDER_DIV;
-}
-
-/** Prune sisi-klien: buang node yang hanya placeholder (menurunkan Ringkas). */
-function pruneRingkas(raw: unknown): AnySec | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const sec: AnySec = { ...(raw as AnySec) };
-  if (Array.isArray(sec.section)) {
-    const kept = (sec.section as unknown[])
-      .map(pruneRingkas)
-      .filter((c): c is AnySec => c != null);
-    if (kept.length) sec.section = kept;
-    else delete sec.section;
-  }
-  const hasEntry = Array.isArray(sec.entry) && (sec.entry as unknown[]).length > 0;
-  const hasSub = Array.isArray(sec.section) && (sec.section as unknown[]).length > 0;
-  const realText =
-    !!sec.text && typeof sec.text === "object" && !isPlaceholderText(sec);
-  return hasEntry || hasSub || realText ? sec : null;
-}
-
-/** Tiga bentuk `section` untuk toggle tampilan. */
-type SectionView = "lengkap" | "ringkas" | "asli";
-
-/** Bangun ketiga varian JSON dari payload de-stale + section asli. */
-function buildSectionViews(
-  payload: unknown,
-  original: unknown,
-): Record<SectionView, string> | null {
-  if (!payload || typeof payload !== "object") return null;
-  const base = payload as AnySec;
-  const fillSection = Array.isArray(base.section) ? (base.section as unknown[]) : [];
-  const ringkasSection = fillSection
-    .map(pruneRingkas)
-    .filter((s): s is AnySec => s != null);
-  const j = (section: unknown) =>
-    JSON.stringify({ ...base, section }, null, 2);
-  return {
-    lengkap: j(fillSection),
-    ringkas: j(ringkasSection),
-    asli: j(original ?? []),
-  };
-}
+const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
 
 /**
  * Contoh payload Composition — dari koleksi Postman resmi Satu Sehat
- * ("00. FHIR Resource - Contoh Penggunaan" → Composition - Edukasi Diet).
- * Dipakai sebagai template awal editor Raw JSON (POST/PUT); di-override oleh
- * autofill dari panel SIMGOS. Ganti nilai referensi (Patient/Encounter/…).
+ * (Composition - Edukasi Diet). Isi awal editor JSON; ganti referensinya.
  */
 const EXAMPLE_COMPOSITION = JSON.stringify(
   {
     resourceType: "Composition",
-    identifier: {
-      system: "http://sys-ids.kemkes.go.id/composition/ORG_ID",
-      value: "P20240001",
-    },
+    identifier: { system: identifierSystem(ORG_ID), value: "P20240001" },
     status: "final",
-    type: {
-      coding: [
-        { system: "http://loinc.org", code: "18842-5", display: "Discharge summary" },
-      ],
-    },
-    category: [
-      {
-        coding: [
-          { system: "http://loinc.org", code: "LP173421-1", display: "Report" },
-        ],
-      },
-    ],
+    type: { coding: [{ system: LOINC_SYSTEM, ...DEFAULT_TYPE }] },
+    category: [{ coding: [{ system: LOINC_SYSTEM, ...CATEGORY }] }],
     subject: { reference: "Patient/PXXXXXXXXXX", display: "Nama Pasien" },
     encounter: { reference: "Encounter/ENCOUNTER_UUID", display: "Kunjungan pasien" },
     date: "2024-01-01",
     author: [{ reference: "Practitioner/NXXXXXXXXX", display: "Nama Dokter" }],
     title: "Resume Medis Rawat Jalan",
-    custodian: { reference: "Organization/ORG_ID" },
+    custodian: { reference: `Organization/${ORG_ID || "ORG_ID_NOT_SET"}` },
     section: [
       {
-        code: {
-          coding: [
-            {
-              system: "http://loinc.org",
-              code: "42344-2",
-              display: "Discharge diet (narrative)",
-            },
-          ],
-        },
+        code: { coding: [{ system: LOINC_SYSTEM, code: "42344-2", display: "Discharge diet (narrative)" }] },
         text: { status: "additional", div: "Rekomendasi diet rendah lemak" },
       },
     ],
@@ -132,372 +94,683 @@ const EXAMPLE_COMPOSITION = JSON.stringify(
 );
 
 /** Contoh body PATCH — JSON Patch (RFC 6902), BUKAN resource Composition. */
-const EXAMPLE_PATCH = JSON.stringify(
-  [{ op: "replace", path: "/status", value: "amended" }],
-  null,
-  2,
-);
+const EXAMPLE_PATCH = JSON.stringify([{ op: "replace", path: "/status", value: "amended" }], null, 2);
+const PATCH_OPS = ["add", "remove", "replace", "move", "copy", "test"];
 
-interface CompositionFormProps {
-  method: HttpMethod;
-  loading: boolean;
-  onSubmit: (params: {
-    payload?: CompositionPayload;
-    resourceId?: string;
-    queryParams?: Record<string, string | undefined>;
-  }) => void;
-  autofillRaw?: AutofillRaw;
+/** Galat JSON Patch yang mudah dipahami, atau null bila valid. */
+function patchError(parsed: unknown): string | null {
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    return "JSON Patch harus berupa array operasi, mis. [{ \"op\": \"replace\", \"path\": \"/status\", \"value\": \"amended\" }].";
+  }
+  for (const [i, op] of parsed.entries()) {
+    const n = i + 1;
+    if (!op || typeof op !== "object" || Array.isArray(op)) return `Operasi ke-${n} harus berupa objek.`;
+    const o = op as Record<string, unknown>;
+    if (typeof o.op !== "string" || !PATCH_OPS.includes(o.op)) {
+      return `Operasi ke-${n}: "op" harus salah satu dari ${PATCH_OPS.join(", ")}.`;
+    }
+    if (typeof o.path !== "string" || !o.path.startsWith("/")) return `Operasi ke-${n}: "path" harus diawali “/”, mis. /status.`;
+    if (["add", "replace", "test"].includes(o.op) && !("value" in o)) return `Operasi ke-${n}: "${o.op}" butuh "value".`;
+  }
+  return null;
 }
 
-// ── Shared UI ──────────────────────────────────────────────
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <div className="h-px flex-1 bg-slate-100" />
-        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest whitespace-nowrap">
-          {title}
-        </span>
-        <div className="h-px flex-1 bg-slate-100" />
-      </div>
-      {children}
-    </div>
-  );
+/** Jumlah pesan galat (termasuk di dalam daftar bagian). */
+function countErrors(node: unknown): number {
+  if (!node || typeof node !== "object") return 0;
+  const o = node as Record<string, unknown>;
+  if (typeof o.message === "string" && typeof o.type === "string") return 1;
+  return Object.entries(o).reduce((n, [k, v]) => (k === "ref" ? n : n + countErrors(v)), 0);
 }
 
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <label className="flex items-baseline gap-1.5 text-[12px] font-semibold text-slate-600">
-        {label}
-        {hint && (
-          <span className="text-slate-400 font-normal text-[11px]">— {hint}</span>
-        )}
-      </label>
-      {children}
-    </div>
-  );
-}
+// ─────────────────────────────────────────────
+// GET
+// ─────────────────────────────────────────────
 
-function RefPrefix({ label }: { label: string }) {
-  return (
-    <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-[11px] text-slate-400 font-mono whitespace-nowrap">
-      {label}
-    </span>
-  );
-}
+const GET_STATUS_OPTIONS: readonly ChoiceOption<CompositionGetValues["status"]>[] = [
+  { value: "all", label: "Semua" },
+  ...STATUS_OPTIONS,
+];
 
-const inputBase =
-  "w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-400/40 focus:border-teal-400 transition-all duration-150";
-
-const SUBMIT_COLOR: Partial<Record<HttpMethod, string>> = {
-  GET: "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-200",
-  POST: "bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-200",
-  PUT: "bg-amber-600 hover:bg-amber-700 text-white shadow-sm shadow-amber-200",
-  PATCH: "bg-violet-600 hover:bg-violet-700 text-white shadow-sm shadow-violet-200",
-};
-
-function SubmitButton({ method, loading }: { method: HttpMethod; loading: boolean }) {
-  const colorCls = loading
-    ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-    : (SUBMIT_COLOR[method] ?? "bg-slate-600 hover:bg-slate-700 text-white");
-  return (
-    <button
-      type="submit"
-      disabled={loading}
-      className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${colorCls}`}
-    >
-      {loading ? (
-        <>
-          <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          Mengirim...
-        </>
-      ) : (
-        <>
-          <span className="font-mono font-bold text-xs">{method}</span>
-          <span>/Composition</span>
-        </>
-      )}
-    </button>
-  );
-}
-
-// ── GET form ───────────────────────────────────────────────
 function GetForm({
-  loading,
   onSubmit,
+  loading,
 }: {
+  onSubmit: (params: { queryParams?: Record<string, string | undefined>; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: {
-    resourceId?: string;
-    queryParams: Record<string, string | undefined>;
-  }) => void;
 }) {
-  const [compositionId, setCompositionId] = useState("");
-  const [patientId, setPatientId] = useState("");
-  const [status, setStatus] = useState("");
+  const {
+    register,
+    control,
+    handleSubmit,
+    setError,
+    setFocus,
+    formState: { errors },
+  } = useForm<CompositionGetValues>({
+    resolver: yupResolver(compositionGetSchema) as unknown as Resolver<CompositionGetValues>,
+    defaultValues: { compositionId: "", status: "all", patientId: "" },
+  });
 
-  const handle = (e: React.FormEvent) => {
-    e.preventDefault();
+  const onValid = (data: CompositionGetValues) => {
+    if (!data.compositionId && data.status === "all" && !data.patientId) {
+      setError("compositionId", { message: "Isi ID Composition, atau cari dengan status / pasien" });
+      setFocus("compositionId");
+      return;
+    }
+    // ID diisi → ambil satu dokumen; saringan lain tidak berlaku.
+    if (data.compositionId) {
+      onSubmit({ resourceId: data.compositionId });
+      return;
+    }
     onSubmit({
-      resourceId: compositionId.trim() || undefined,
       queryParams: {
-        status: status || undefined,
-        subject: patientId.trim() ? `Patient/${patientId.trim()}` : undefined,
+        status: data.status === "all" ? undefined : data.status,
+        subject: data.patientId ? `Patient/${data.patientId}` : undefined,
       },
     });
   };
 
   return (
-    <form onSubmit={handle} noValidate className="space-y-4">
-      <Section title="Parameter Pencarian">
-        <Field label="ID Composition" hint="Opsional — kosongkan untuk list">
-          <input
-            value={compositionId}
-            onChange={(e) => setCompositionId(e.target.value)}
-            type="text"
-            placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-            className={`${inputBase} font-mono`}
-            autoComplete="off"
-          />
-        </Field>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Status">
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-              className={inputBase}
-            >
-              <option value="">Semua status</option>
-              <option value="preliminary">Preliminary</option>
-              <option value="final">Final</option>
-              <option value="amended">Amended</option>
-              <option value="entered-in-error">Entered in Error</option>
-            </select>
-          </Field>
-          <Field label="Patient ID">
-            <div className="flex">
-              <RefPrefix label="Patient/" />
-              <input
-                value={patientId}
-                onChange={(e) => setPatientId(e.target.value)}
-                type="text"
-                placeholder="id pasien"
-                className={`${inputBase} rounded-l-none border-l-0 font-mono`}
-                autoComplete="off"
+    <search aria-label="Cari Composition" className="block">
+      <form onSubmit={handleSubmit(onValid)} noValidate className="@container/form space-y-5">
+        <FormSection
+          title="Parameter pencarian"
+          description="Isi ID untuk mengambil satu dokumen, atau cari dokumen berdasarkan status dan pasien."
+        >
+          <FormField
+            label="ID Composition"
+            hint="Opsional — bila diisi, status & pasien diabaikan"
+            error={errors.compositionId?.message}
+          >
+            {(a) => (
+              <Input
+                {...a}
+                {...ID_INPUT}
+                {...register("compositionId")}
+                placeholder="UUID Composition"
+                className="font-mono text-xs md:text-xs"
               />
-            </div>
-          </Field>
-        </div>
-      </Section>
-      <SubmitButton method="GET" loading={loading} />
-    </form>
+            )}
+          </FormField>
+          <Controller
+            control={control}
+            name="status"
+            render={({ field }) => (
+              <FormField label="Status" error={errors.status?.message}>
+                {(a) => (
+                  <ChoiceField
+                    {...a}
+                    ref={field.ref}
+                    variant="pills"
+                    options={GET_STATUS_OPTIONS}
+                    value={field.value}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                  />
+                )}
+              </FormField>
+            )}
+          />
+          <FormField label="Pasien" hint="subject" error={errors.patientId?.message}>
+            {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="ID IHS pasien" />}
+          </FormField>
+        </FormSection>
+        <SubmitBar method="GET" endpoint={ENDPOINT} loading={loading} />
+      </form>
+    </search>
   );
 }
 
-// ── Mutation form (Raw JSON) ───────────────────────────────
+// ─────────────────────────────────────────────
+// Tampilan section hasil de-stale
+// ─────────────────────────────────────────────
+
+const VIEW_OPTIONS: { value: SectionView; label: string; icon: typeof LayersIcon }[] = [
+  { value: "lengkap", label: "Lengkap", icon: LayersIcon },
+  { value: "ringkas", label: "Ringkas", icon: ListChecksIcon },
+  { value: "asli", label: "Asli", icon: RotateCcwIcon },
+];
+
+const VIEW_HINT: Record<SectionView, string> = {
+  lengkap: "Semua bagian; bagian kosong diisi “Tidak ada data pada bagian ini.” — sama dengan yang dikirim Kirim antrian & Auto kirim.",
+  ringkas: "Hanya bagian yang berisi; bagian placeholder dibuang.",
+  asli: "Section apa adanya dari SIMGOS sebelum dirakit ulang — bisa berisi bagian kosong (ditolak, aturan cmp-1).",
+};
+
+const VIEW_LABEL: Record<SectionView, string> = { lengkap: "Lengkap", ringkas: "Ringkas", asli: "Asli" };
+
+function SectionViewBar({
+  destale,
+  value,
+  edited,
+  onChange,
+}: {
+  destale: DestaleInfo;
+  value: SectionView;
+  edited: boolean;
+  onChange: (v: SectionView) => void;
+}) {
+  return (
+    <div className="space-y-2 rounded-lg bg-info-muted/60 p-2.5">
+      <DestaleSummary
+        info={destale}
+        className="bg-transparent p-0"
+        action={
+          <ToggleGroup
+            type="single"
+            variant="segmented"
+            size="sm"
+            value={value}
+            onValueChange={(v) => v && onChange(v as SectionView)}
+            aria-label="Tampilan section"
+          >
+            {VIEW_OPTIONS.map(({ value: v, label, icon: Icon }) => (
+              <ToggleGroupItem key={v} value={v} className="gap-1.5 px-2.5">
+                <Icon aria-hidden data-icon="inline-start" />
+                {label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        }
+      />
+      <p className="border-t border-info/15 pt-2 text-xs text-pretty text-muted-foreground">
+        <span className="font-medium text-foreground">{VIEW_LABEL[value]}:</span> {VIEW_HINT[value]}
+      </p>
+      {edited && (
+        <p className="flex items-center gap-1.5 text-xs text-warning">
+          <PencilLineIcon aria-hidden className="size-3.5 shrink-0" />
+          JSON sudah disunting — berganti tampilan akan menimpa suntingan.
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────
+// POST / PUT / PATCH
+// ─────────────────────────────────────────────
+
 function MutationForm({
   method,
-  loading,
   onSubmit,
+  loading,
   autofillRaw,
 }: {
   method: HttpMethod;
+  onSubmit: (params: { payload: CompositionPayload | unknown[]; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: { payload: CompositionPayload; resourceId?: string }) => void;
   autofillRaw?: AutofillRaw;
 }) {
-  // Seed template contoh (dari Postman resmi). PATCH = JSON Patch array.
-  const [rawJson, setRawJson] = useState(
-    method === "PATCH" ? EXAMPLE_PATCH : EXAMPLE_COMPOSITION,
-  );
+  const isPatch = method === "PATCH";
+  const needsId = method === "PUT" || isPatch;
+
+  const [mode, setMode] = useState<PayloadMode>("form");
+  const [rawJson, setRawJson] = useState(EXAMPLE_COMPOSITION);
+  const [patchJson, setPatchJson] = useState(EXAMPLE_PATCH);
+  const [rawId, setRawId] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
-  const [resourceId, setResourceId] = useState("");
+  const [rawIdError, setRawIdError] = useState<string | null>(null);
+  const rawRef = useRef<HTMLTextAreaElement>(null);
+  const rawIdRef = useRef<HTMLInputElement>(null);
 
-  // De-stale Composition: 3 varian `section` (Lengkap/Ringkas/Asli) + ringkasan
-  // perubahan, agar operator bisa membandingkan & REVERT ke asli tanpa fetch ulang.
-  const [sectionViews, setSectionViews] =
-    useState<Record<SectionView, string> | null>(null);
-  const [sectionView, setSectionView] = useState<SectionView>("lengkap");
-  const [destaleChanges, setDestaleChanges] = useState<string[]>([]);
+  // De-stale: tiga tampilan section + ringkasan perubahan dari server.
+  const [views, setViews] = useState<{ json: Record<SectionView, string>; destale: DestaleInfo } | null>(null);
+  const [view, setView] = useState<SectionView>("lengkap");
+  const [pendingView, setPendingView] = useState<SectionView | null>(null);
+  const returnFocus = useReturnFocus();
 
+  // Struktur dokumen hanya dibaca di mode JSON (bukan PATCH).
+  const outlineState = useCompositionOutline(mode === "raw" && !isPatch ? rawJson : "");
+
+  // Autofill dari panel SIMGOS → pindah ke JSON mentah & isi payload.
   useEffect(() => {
-    if (autofillRaw && autofillRaw.json) {
-      const destale = autofillRaw.destale;
-      if (destale) {
-        const parsed = safeJsonParse(autofillRaw.json);
-        const views = buildSectionViews(parsed, destale.original);
-        if (views) {
-          setSectionViews(views);
-          setSectionView("lengkap");
-          setDestaleChanges(destale.changes ?? []);
-          setRawJson(views.lengkap);
-          setRawError(null);
-          return;
-        }
-      }
-      setSectionViews(null);
-      setDestaleChanges([]);
-      setRawJson(autofillRaw.json);
-      setRawError(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!autofillRaw?.json) return;
+    const parsed = safeJsonParse(autofillRaw.json);
+    const built = autofillRaw.destale ? buildSectionViews(parsed, autofillRaw.destale.original) : null;
+    setMode("raw");
+    setViews(built && autofillRaw.destale ? { json: built, destale: autofillRaw.destale } : null);
+    setView("lengkap");
+    setRawJson(built ? built.lengkap : autofillRaw.json);
+    setRawError(null);
+    setRawIdError(null);
+    const id = parsed && typeof parsed === "object" ? (parsed as { id?: unknown }).id : null;
+    setRawId(typeof id === "string" ? id : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya saat nonce berganti
   }, [autofillRaw?.nonce]);
 
-  const selectView = (v: SectionView) => {
-    if (!sectionViews) return;
-    setSectionView(v);
-    setRawJson(sectionViews[v]);
+  const edited = views ? rawJson !== views.json[view] : false;
+
+  const applyView = (v: SectionView) => {
+    if (!views) return;
+    setView(v);
+    setRawJson(views.json[v]);
     setRawError(null);
   };
 
-  // Ganti template contoh saat pindah ke/dari PATCH — HANYA bila belum diedit
-  // (rawJson masih sama persis dgn contoh lain), agar tak menimpa isian user.
-  useEffect(() => {
-    setRawJson((cur) => {
-      if (method === "PATCH" && cur === EXAMPLE_COMPOSITION) return EXAMPLE_PATCH;
-      if (method !== "PATCH" && cur === EXAMPLE_PATCH) return EXAMPLE_COMPOSITION;
-      return cur;
-    });
-  }, [method]);
+  const requestView = (v: SectionView) => {
+    if (!views || v === view) return;
+    if (edited) {
+      returnFocus.capture();
+      setPendingView(v);
+    } else {
+      applyView(v);
+    }
+  };
 
-  const needsId = method === "PUT" || method === "PATCH";
+  const {
+    register,
+    control,
+    handleSubmit,
+    getValues,
+    setError,
+    setFocus,
+    formState: { errors, submitCount },
+  } = useForm<CompositionFormValues>({
+    resolver: yupResolver(compositionFormSchema) as unknown as Resolver<CompositionFormValues>,
+    defaultValues: {
+      compositionId: "",
+      title: "Resume Medis",
+      status: "final",
+      date: nowWallClock(),
+      typeCode: DEFAULT_TYPE.code,
+      typeDisplay: DEFAULT_TYPE.display,
+      identifierValue: "",
+      subjectPatientId: "",
+      subjectDisplay: "",
+      encounterId: "",
+      encounterDisplay: "",
+      authorId: "",
+      authorDisplay: "",
+      sections: [{ ...EMPTY_SECTION }],
+    },
+  });
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = safeJsonParse(rawJson);
-    if (!parsed) {
-      setRawError("JSON tidak valid. Periksa format payload Anda.");
+  const buildPayload = (data: CompositionFormValues): CompositionPayload => {
+    const t = (v: string | undefined) => (v ?? "").trim();
+    const id = t(data.compositionId);
+    const identifierValue = t(data.identifierValue);
+    const encounterDisplay = t(data.encounterDisplay);
+    return {
+      resourceType: "Composition",
+      // PUT: id di body wajib sama dengan id di URL.
+      ...(method === "PUT" && id ? { id } : {}),
+      ...(identifierValue ? { identifier: { system: identifierSystem(ORG_ID), value: identifierValue } } : {}),
+      status: data.status,
+      type: { coding: [{ system: LOINC_SYSTEM, code: t(data.typeCode).toUpperCase(), display: t(data.typeDisplay) }] },
+      category: [{ coding: [{ system: LOINC_SYSTEM, ...CATEGORY }] }],
+      subject: { reference: `Patient/${t(data.subjectPatientId)}`, display: t(data.subjectDisplay) },
+      encounter: {
+        reference: `Encounter/${t(data.encounterId)}`,
+        ...(encounterDisplay ? { display: encounterDisplay } : {}),
+      },
+      date: wallClockToIso(data.date) ?? undefined,
+      author: [{ reference: `Practitioner/${t(data.authorId)}`, display: t(data.authorDisplay) }],
+      title: t(data.title),
+      custodian: { reference: `Organization/${ORG_ID || "ORG_ID_NOT_SET"}` },
+      section: (data.sections ?? []).map((s) => {
+        const code = t(s.code).toUpperCase();
+        return {
+          title: t(s.title),
+          ...(code ? { code: { coding: [{ system: LOINC_SYSTEM, code, display: t(s.display) }] } } : {}),
+          // Teks biasa, seperti contoh resmi Satu Sehat & isi SIMGOS.
+          text: { status: "additional", div: t(s.narrative) },
+        };
+      }),
+    };
+  };
+
+  const onValidForm = (data: CompositionFormValues) => {
+    if (method === "PUT" && !data.compositionId) {
+      setError("compositionId", { message: "ID Composition wajib untuk PUT" });
+      setFocus("compositionId");
       return;
     }
-    if (needsId && !resourceId.trim()) {
-      setRawError("ID Composition wajib diisi untuk PUT/PATCH.");
+    onSubmit({ payload: buildPayload(data), resourceId: method === "PUT" ? data.compositionId : undefined });
+  };
+
+  const handleRawSubmit = () => {
+    const text = isPatch ? patchJson : rawJson;
+    const parsed = safeJsonParse(text);
+    let error: string | null = null;
+    if (parsed === null || typeof parsed !== "object") {
+      error = "JSON tidak valid. Periksa tanda kutip, koma, dan kurung.";
+    } else if (isPatch) {
+      error = patchError(parsed);
+    } else if (Array.isArray(parsed) || (parsed as { resourceType?: unknown }).resourceType !== "Composition") {
+      error = "Payload harus berupa objek dengan \"resourceType\": \"Composition\". Untuk JSON Patch, pilih metode PATCH.";
+    }
+    if (error) {
+      setRawError(error);
+      rawRef.current?.focus();
       return;
     }
     setRawError(null);
+    // PUT/PATCH butuh ID di URL: dari isian, atau (PUT) dari `id` di payload.
+    const fromBody =
+      !isPatch && typeof (parsed as { id?: unknown }).id === "string" ? (parsed as { id: string }).id : "";
+    const id = rawId.trim() || fromBody;
+    if (needsId && !id) {
+      setRawIdError(`ID Composition wajib untuk ${method}`);
+      rawIdRef.current?.focus();
+      return;
+    }
+    setRawIdError(null);
     onSubmit({
-      payload: parsed as CompositionPayload,
-      resourceId: needsId ? resourceId.trim() : undefined,
+      payload: parsed as CompositionPayload | unknown[],
+      resourceId: needsId ? id : undefined,
     });
   };
 
-  return (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      {needsId && (
-        <Section title="Identifikasi">
-          <Field label="ID Composition">
-            <input
-              value={resourceId}
-              onChange={(e) => setResourceId(e.target.value)}
-              type="text"
-              placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-              className={`${inputBase} font-mono`}
-              autoComplete="off"
-            />
-          </Field>
-        </Section>
-      )}
+  const syncRaw = () => {
+    setRawJson(safeJsonStringify(buildPayload(getValues())));
+    // JSON kini dari form, bukan lagi dari SIMGOS → tampilan section tidak berlaku.
+    setViews(null);
+    setRawError(null);
+  };
 
-      <div className="space-y-2">
-        <span className="text-xs text-slate-500 font-medium">Raw JSON Payload</span>
-        <p className="text-[11px] text-slate-400">
-          Gunakan tombol <span className="font-semibold">Autofill</span> pada baris
-          di panel SIMGOS untuk mengisi payload Composition, lalu kirim.
-        </p>
+  const errorCount = countErrors(errors as FieldErrors);
+  const emptySections = outlineState.outline?.stats.empty ?? 0;
+  const endpoint = needsId ? `${ENDPOINT}/{id}` : ENDPOINT;
 
-        {/* De-stale: section dirakit ulang dari id terkini. Toggle Lengkap/
-            Ringkas/Asli — "Asli" mengembalikan section apa adanya dari SIMGOS. */}
-        {sectionViews && method !== "PATCH" && (
-          <div className="rounded-xl border border-sky-100 bg-sky-50/60 p-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="flex items-center gap-1.5 text-[11px] font-bold text-sky-800">
-                <LuSparkles className="h-3.5 w-3.5" />
-                Section disegarkan (de-stale)
-              </span>
-              <div
-                role="group"
-                aria-label="Tampilan section"
-                className="inline-flex items-center gap-0.5 rounded-lg border border-sky-200 bg-white p-0.5 text-[11px] font-semibold"
-              >
-                {(
-                  [
-                    ["lengkap", "Lengkap"],
-                    ["ringkas", "Ringkas"],
-                    ["asli", "Asli"],
-                  ] as [SectionView, string][]
-                ).map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => selectView(v)}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors ${
-                      sectionView === v
-                        ? "bg-sky-600 text-white shadow-sm"
-                        : "text-sky-700 hover:bg-sky-100"
-                    }`}
-                  >
-                    {v === "asli" && <LuRotateCcw className="h-3 w-3" />}
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {destaleChanges.length > 0 && (
-              <p className="text-[11px] leading-relaxed text-slate-600">
-                {destaleChanges.join(" · ")}
-              </p>
-            )}
-            <p className="text-[10px] leading-relaxed text-slate-400">
-              <b>Lengkap</b>: semua section (kosong diisi &quot;Tidak ada
-              data&quot;). <b>Ringkas</b>: hanya section berisi. <b>Asli</b>:
-              section apa adanya dari SIMGOS (sebelum de-stale).
-            </p>
-          </div>
-        )}
-
-        <textarea
-          value={rawJson}
+  const idField = (
+    <FormField
+      label="ID Composition"
+      required
+      hint={isPatch ? UUID_HINT : "Diambil dari “id” di payload bila dikosongkan"}
+      error={rawIdError ?? undefined}
+    >
+      {(a) => (
+        <Input
+          {...a}
+          {...ID_INPUT}
+          ref={rawIdRef}
+          value={rawId}
           onChange={(e) => {
-            setRawJson(e.target.value);
+            setRawId(e.target.value);
+            setRawIdError(null);
+          }}
+          placeholder="UUID Composition"
+          className="font-mono text-xs md:text-xs"
+        />
+      )}
+    </FormField>
+  );
+
+  // PATCH: hanya JSON Patch — form & tampilan section tidak berlaku.
+  if (isPatch) {
+    return (
+      <form
+        noValidate
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleRawSubmit();
+        }}
+      >
+        <p className="text-xs text-pretty text-muted-foreground">
+          PATCH Satu Sehat memakai <span className="font-medium text-foreground">JSON Patch</span> (RFC 6902): array
+          operasi yang hanya mengubah bagian tertentu, mis. <code className="font-mono text-[11px]">replace /status</code>.
+        </p>
+        {idField}
+        <RawJsonEditor
+          ref={rawRef}
+          label="JSON Patch"
+          value={patchJson}
+          onChange={(v) => {
+            setPatchJson(v);
             setRawError(null);
           }}
-          rows={18}
-          placeholder='{"resourceType": "Composition", ...}'
-          className={`w-full bg-slate-50 border rounded-xl px-4 py-3 text-xs font-mono text-slate-700 leading-relaxed resize-none focus:outline-none focus:ring-2 transition-all ${
-            rawError
-              ? "border-red-300 focus:ring-red-300/40 focus:border-red-400"
-              : "border-slate-200 focus:ring-teal-400/40 focus:border-teal-400"
-          }`}
-          spellCheck={false}
-          aria-label="Raw JSON payload Composition"
+          error={rawError}
+          placeholder='[{ "op": "replace", "path": "/status", "value": "amended" }]'
+          hint="Operasi: add, remove, replace, move, copy, test. Path diawali “/”, mis. /title atau /section/0/text/div."
         />
-        {rawError && (
-          <p className="text-[11px] text-red-600" role="alert">
-            {rawError}
-          </p>
-        )}
-      </div>
+        <SubmitBar method={method} endpoint={endpoint} loading={loading} />
+      </form>
+    );
+  }
 
-      <SubmitButton method={method} loading={loading} />
-    </form>
+  return (
+    <div className="space-y-4">
+      <PayloadModeToggle value={mode} onChange={setMode} />
+
+      {mode === "form" ? (
+        <form onSubmit={handleSubmit(onValidForm)} noValidate className="@container/form space-y-5">
+          {method === "PUT" && (
+            <FormSection title="Identifikasi">
+              <FormField label="ID Composition" required hint={UUID_HINT} error={errors.compositionId?.message}>
+                {(a) => (
+                  <Input
+                    {...a}
+                    {...ID_INPUT}
+                    {...register("compositionId")}
+                    placeholder="UUID Composition"
+                    className="font-mono text-xs md:text-xs"
+                  />
+                )}
+              </FormField>
+            </FormSection>
+          )}
+
+          <FormSection
+            title="Dokumen"
+            description={
+              <>
+                Kategori tetap <span className="font-medium text-foreground">Report</span>{" "}
+                <span className="font-mono text-[11px]">({CATEGORY.code})</span> sesuai contoh Satu Sehat. Jam dalam WITA.
+              </>
+            }
+          >
+            <FormField label="Judul dokumen" required error={errors.title?.message}>
+              {(a) => <Input {...a} {...register("title")} autoComplete="off" placeholder="mis. Resume Medis Rawat Jalan" />}
+            </FormField>
+            <Controller
+              control={control}
+              name="status"
+              render={({ field }) => (
+                <FormField
+                  label="Status"
+                  required
+                  hint={STATUS_HINT[field.value as CompositionStatus]}
+                  error={errors.status?.message}
+                >
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      variant="pills"
+                      options={STATUS_OPTIONS}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
+              )}
+            />
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <Controller
+                control={control}
+                name="date"
+                render={({ field }) => (
+                  <FormField label="Tanggal dokumen" required error={errors.date?.message}>
+                    {(a) => (
+                      <DateTimeField {...a} ref={field.ref} value={field.value} onChange={field.onChange} onBlur={field.onBlur} />
+                    )}
+                  </FormField>
+                )}
+              />
+              <FormField
+                label="No. dokumen"
+                hint={
+                  <>
+                    Opsional — identifier{" "}
+                    <span className="font-mono text-[11px] break-all">…/composition/{ORG_ID || "ORG_ID"}</span>
+                  </>
+                }
+                error={errors.identifierValue?.message}
+              >
+                {(a) => (
+                  <Input
+                    {...a}
+                    {...ID_INPUT}
+                    {...register("identifierValue")}
+                    placeholder="P20240001"
+                    className="font-mono text-xs md:text-xs"
+                  />
+                )}
+              </FormField>
+            </div>
+            <div className="grid gap-3 @md/form:grid-cols-[9rem_1fr]">
+              <FormField label="Jenis (LOINC)" required error={errors.typeCode?.message}>
+                {(a) => (
+                  <Input
+                    {...a}
+                    {...ID_INPUT}
+                    {...register("typeCode", {
+                      setValueAs: (v: unknown) => (typeof v === "string" ? v.trim().toUpperCase() : v),
+                    })}
+                    placeholder={DEFAULT_TYPE.code}
+                    className="font-mono text-xs md:text-xs"
+                  />
+                )}
+              </FormField>
+              <FormField label="Nama jenis" required error={errors.typeDisplay?.message}>
+                {(a) => <Input {...a} {...register("typeDisplay")} autoComplete="off" placeholder={DEFAULT_TYPE.display} />}
+              </FormField>
+            </div>
+          </FormSection>
+
+          <FormSection title="Referensi">
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField label="Pasien" required error={errors.subjectPatientId?.message}>
+                {(a) => <RefInput {...a} prefix="Patient/" {...register("subjectPatientId")} placeholder="ID IHS pasien" />}
+              </FormField>
+              <FormField label="Nama pasien" required error={errors.subjectDisplay?.message}>
+                {(a) => <Input {...a} {...register("subjectDisplay")} autoComplete="off" placeholder="Nama lengkap" />}
+              </FormField>
+            </div>
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField
+                label="Kunjungan"
+                required
+                hint="Kunjungan yang sudah terkirim ke Satu Sehat"
+                error={errors.encounterId?.message}
+              >
+                {(a) => <RefInput {...a} prefix="Encounter/" {...register("encounterId")} placeholder="UUID Encounter" />}
+              </FormField>
+              <FormField label="Keterangan kunjungan" hint="Opsional" error={errors.encounterDisplay?.message}>
+                {(a) => (
+                  <Input {...a} {...register("encounterDisplay")} autoComplete="off" placeholder="mis. Kunjungan 7 Des 2026" />
+                )}
+              </FormField>
+            </div>
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField label="Penulis" required hint="Dokter penanggung jawab" error={errors.authorId?.message}>
+                {(a) => <RefInput {...a} prefix="Practitioner/" {...register("authorId")} placeholder="ID IHS nakes" />}
+              </FormField>
+              <FormField label="Nama penulis" required error={errors.authorDisplay?.message}>
+                {(a) => <Input {...a} {...register("authorDisplay")} autoComplete="off" placeholder="Nama dokter" />}
+              </FormField>
+            </div>
+            {ORG_ID ? (
+              <p className="text-xs text-muted-foreground">
+                Penyimpan (custodian): <span className="font-mono text-[11px] text-foreground">Organization/{ORG_ID}</span>
+              </p>
+            ) : (
+              <p className="flex items-start gap-1.5 text-xs text-warning">
+                <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+                ID Organization belum diatur (NEXT_PUBLIC_SATU_SEHAT_ORG_ID) — custodian & identifier dokumen akan
+                ditolak Satu Sehat.
+              </p>
+            )}
+          </FormSection>
+
+          <FormSection
+            title="Bagian dokumen"
+            description="Susun isi dokumen per bagian. Untuk resume dari SIMGOS (bagian bertingkat berisi entri), gunakan “Gunakan di form” di tab Sinkronisasi."
+          >
+            <SectionsField control={control} register={register} setFocus={setFocus} errors={errors} />
+          </FormSection>
+
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {submitCount > 0 && errorCount > 0 ? (
+              <span className="text-destructive">{errorCount} isian perlu diperbaiki</span>
+            ) : (
+              <>
+                Kolom bertanda <span className="text-destructive">*</span> wajib diisi
+              </>
+            )}
+          </SubmitBar>
+        </form>
+      ) : (
+        <form
+          noValidate
+          className="@container/form space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleRawSubmit();
+          }}
+        >
+          {needsId && idField}
+          {views && <SectionViewBar destale={views.destale} value={view} edited={edited} onChange={requestView} />}
+          <DocumentOutline state={outlineState} />
+          <RawJsonEditor
+            ref={rawRef}
+            value={rawJson}
+            onChange={(v) => {
+              setRawJson(v);
+              setRawError(null);
+            }}
+            error={rawError}
+            placeholder='{ "resourceType": "Composition", … }'
+            onSyncFromForm={syncRaw}
+          />
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {emptySections > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-destructive">
+                <CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+                {emptySections} bagian kosong — kemungkinan ditolak (cmp-1)
+              </span>
+            )}
+          </SubmitBar>
+        </form>
+      )}
+
+      <AlertDialog open={pendingView !== null} onOpenChange={(o) => !o && setPendingView(null)}>
+        <AlertDialogContent className="data-[size=default]:sm:max-w-md" onCloseAutoFocus={returnFocus.onCloseAutoFocus}>
+          <AlertDialogHeader>
+            <AlertDialogMedia className="bg-warning-muted text-warning">
+              <PencilLineIcon aria-hidden />
+            </AlertDialogMedia>
+            <AlertDialogTitle>Ganti tampilan section?</AlertDialogTitle>
+            <AlertDialogDescription>
+              JSON sudah Anda sunting. Beralih ke tampilan {pendingView ? VIEW_LABEL[pendingView] : ""} akan menimpa
+              suntingan tersebut.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel size="sm">Batal</AlertDialogCancel>
+            <AlertDialogAction
+              size="sm"
+              onClick={() => {
+                if (pendingView) applyView(pendingView);
+                setPendingView(null);
+              }}
+            >
+              Ganti tampilan
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
   );
 }
 
-// ── Komponen utama ─────────────────────────────────────────
-export default function CompositionForm({
-  method,
-  loading,
-  onSubmit,
-  autofillRaw,
-}: CompositionFormProps) {
+// ─────────────────────────────────────────────
+// Komponen utama
+// ─────────────────────────────────────────────
+
+export default function CompositionForm({ method, onSubmit, loading, autofillRaw }: ResourceFormProps<CompositionPayload>) {
   if (method === "GET") {
     return <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />;
   }
@@ -505,7 +778,8 @@ export default function CompositionForm({
     <MutationForm
       method={method}
       loading={loading}
-      onSubmit={(params) => onSubmit(params)}
+      // JSON Patch (array) dikirim apa adanya sebagai body PATCH.
+      onSubmit={(params) => onSubmit(params as { payload: CompositionPayload; resourceId?: string })}
       autofillRaw={autofillRaw}
     />
   );

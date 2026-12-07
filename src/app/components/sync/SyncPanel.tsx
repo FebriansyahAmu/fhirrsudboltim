@@ -5,6 +5,7 @@ import { DatabaseIcon, ListChecksIcon, ZapIcon } from "lucide-react";
 import { toast } from "sonner";
 import { PagerBar } from "@/app/components/common/PagerBar";
 import { useReturnFocus } from "@/app/components/common/use-return-focus";
+import type { PayloadSource } from "@/app/components/modules/form/types";
 import {
   SYNC_BATCH,
   SYNC_PAGE_SIZE,
@@ -47,7 +48,7 @@ export interface SyncPanelProps {
   /** Kontrol tambahan di kepala kartu (mis. pemilih jenis). */
   headerExtra?: ReactNode;
   /** Muat payload baris ke form Kirim manual. */
-  onUsePayload?: (payload: unknown, source: { module: string; key: string }) => void;
+  onUsePayload?: (payload: unknown, source: PayloadSource) => void;
   /** Ringkasan hitungan terbaru (mis. untuk badge tab halaman). */
   onSummary?: (summary: SummaryCounts | null) => void;
   /** Proses kirim mulai/berhenti (mis. untuk mengunci kontrol di luar panel). */
@@ -226,7 +227,7 @@ export function SyncPanel({
         payload={payload}
         keyLabel={keyLabel}
         resourceType={resourceType}
-        onUse={onUsePayload ? (p, { key }) => onUsePayload(p, { module, key }) : undefined}
+        onUse={onUsePayload ? (p, src) => onUsePayload(p, { module, ...src }) : undefined}
         onCloseAutoFocus={returnFocus.onCloseAutoFocus}
       />
       <NoteDialog
