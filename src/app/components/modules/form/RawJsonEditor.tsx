@@ -12,6 +12,7 @@ interface RawJsonEditorProps {
   error?: string | null;
   label?: string;
   hint?: string;
+  placeholder?: string;
   /** Isi ulang dari nilai form (mode Form). */
   onSyncFromForm?: () => void;
 }
@@ -21,7 +22,7 @@ interface RawJsonEditorProps {
  * sinkron dari form, dan galat yang ditautkan ke textarea.
  */
 export const RawJsonEditor = forwardRef<HTMLTextAreaElement, RawJsonEditorProps>(function RawJsonEditor(
-  { value, onChange, error, label = "Payload JSON", hint, onSyncFromForm },
+  { value, onChange, error, label = "Payload JSON", hint, placeholder = '{ "resourceType": "…", … }', onSyncFromForm },
   ref,
 ) {
   const id = useId();
@@ -65,7 +66,7 @@ export const RawJsonEditor = forwardRef<HTMLTextAreaElement, RawJsonEditorProps>
         autoCorrect="off"
         autoCapitalize="off"
         autoComplete="off"
-        placeholder='{ "resourceType": "CarePlan", … }'
+        placeholder={placeholder}
         aria-invalid={error ? true : undefined}
         aria-describedby={[hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined}
         className="field-sizing-fixed max-h-[60dvh] min-h-64 resize-y bg-muted/30 font-mono text-xs/5 md:text-xs/5"

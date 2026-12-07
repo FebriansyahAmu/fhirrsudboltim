@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { FileInputIcon, RotateCcwIcon, TriangleAlertIcon, WandSparklesIcon } from "lucide-react";
 import { CopyButton } from "@/app/components/common/CopyButton";
 import { JsonView, toPrettyJson } from "@/app/components/common/JsonView";
-import { ENRICHED_LABEL } from "@/app/lib/ihs/sync-client";
+import { ENRICHED_LABEL, type DestaleInfo } from "@/app/lib/ihs/sync-client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { DestaleSummary } from "./DestaleSummary";
 import type { PayloadState } from "./use-payload";
 
 interface PayloadDialogProps {
@@ -23,7 +24,7 @@ interface PayloadDialogProps {
   keyLabel: string;
   resourceType: string;
   /** Muat payload ke form Kirim manual (mode POST). */
-  onUse?: (payload: unknown, source: { key: string }) => void;
+  onUse?: (payload: unknown, source: { key: string; destale?: DestaleInfo | null }) => void;
   onCloseAutoFocus?: (event: Event) => void;
 }
 
@@ -35,6 +36,8 @@ export function PayloadDialog({ payload, keyLabel, resourceType, onUse, onCloseA
   const { key, data, loading, error } = payload;
   const json = useMemo(() => (data ? toPrettyJson(data.payload) : ""), [data]);
   const title = `Payload ${data?.resourceType ?? resourceType}`;
+  // Rakit-ulang section punya ringkasan sendiri → tidak diulang di badge.
+  const enriched = (data?.destale ? data.enriched?.filter((f) => f !== "section") : data?.enriched) ?? [];
 
   return (
     <Dialog open={key !== null} onOpenChange={(o) => !o && payload.close()}>
@@ -48,7 +51,7 @@ export function PayloadDialog({ payload, keyLabel, resourceType, onUse, onCloseA
           </DialogDescription>
         </DialogHeader>
 
-        {data && (data.missing?.length || data.enriched?.length) ? (
+        {data && (data.missing?.length || enriched.length) ? (
           <div className="flex flex-wrap gap-1.5">
             {data.missing && data.missing.length > 0 && (
               <Badge variant="outline" className="h-auto border-current/20 bg-warning-muted py-0.5 whitespace-normal text-warning">
@@ -56,14 +59,16 @@ export function PayloadDialog({ payload, keyLabel, resourceType, onUse, onCloseA
                 Wajib kosong: {data.missing.join(", ")}
               </Badge>
             )}
-            {data.enriched && data.enriched.length > 0 && (
+            {enriched.length > 0 && (
               <Badge variant="outline" className="h-auto border-current/20 bg-info-muted py-0.5 whitespace-normal text-info">
                 <WandSparklesIcon aria-hidden data-icon="inline-start" />
-                Dilengkapi otomatis: {data.enriched.map((f) => ENRICHED_LABEL[f] ?? f).join(", ")}
+                Dilengkapi otomatis: {enriched.map((f) => ENRICHED_LABEL[f] ?? f).join(", ")}
               </Badge>
             )}
           </div>
         ) : null}
+
+        {data?.destale && <DestaleSummary info={data.destale} />}
 
         <div className="min-h-40 flex-1 overflow-hidden rounded-lg border bg-muted/30">
           {loading ? (
@@ -99,7 +104,7 @@ export function PayloadDialog({ payload, keyLabel, resourceType, onUse, onCloseA
               disabled={!data}
               onClick={() => {
                 if (!data || !key) return;
-                onUse(data.payload, { key });
+                onUse(data.payload, { key, destale: data.destale ?? null });
                 payload.close();
               }}
             >
