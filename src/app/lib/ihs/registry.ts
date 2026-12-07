@@ -270,7 +270,7 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     columns: [
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
       { col: "code", label: "Layanan", type: "text", jsonPath: "$.text" },
-      { col: "status", label: "Status", type: "code" },
+      { col: "performer", label: "Petugas", type: "text", jsonPath: "$[0].display" },
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
       { col: "occurrenceDateTime", label: "Waktu", type: "date" },
     ],
@@ -296,7 +296,7 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     columns: [
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
       { col: "code", label: "Layanan", type: "text", jsonPath: "$.coding[0].display" },
-      { col: "status", label: "Status", type: "code" },
+      { col: "performer", label: "Dokter", type: "text", jsonPath: "$[0].display" },
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
       { col: "occurrenceDateTime", label: "Waktu", type: "date" },
     ],
@@ -317,7 +317,7 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     columns: [
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
       { col: "code", label: "Layanan", type: "text", jsonPath: "$.coding[0].display" },
-      { col: "status", label: "Status", type: "code" },
+      { col: "performer", label: "Petugas", type: "text", jsonPath: "$[0].display" },
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
       { col: "occurrenceDateTime", label: "Waktu", type: "date" },
     ],
@@ -338,7 +338,7 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     columns: [
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
       { col: "code", label: "Layanan", type: "text", jsonPath: "$.text" },
-      { col: "status", label: "Status", type: "code" },
+      { col: "requester", label: "Dokter pengirim", type: "text", jsonPath: "$.display" },
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
       { col: "occurrencePeriod", label: "Mulai", type: "date", jsonPath: "$.start" },
     ],

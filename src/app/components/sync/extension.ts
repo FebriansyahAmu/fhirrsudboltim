@@ -68,4 +68,11 @@ export interface SyncExtension {
    * manual beralih ke PUT dengan `id` Satu Sehat di body.
    */
   putAutofill?: boolean;
+  /**
+   * Sel wajib per label kolom (mis. `{ Petugas: "performer wajib (Rule 10377)" }`).
+   * Sel yang kosong pada baris belum terkirim tampil sebagai chip peringatan
+   * "Kosong"; nilainya alasan singkat untuk pembaca layar. Penjelasan lengkap
+   * ditulis di deskripsi jenis (inline, bukan tooltip).
+   */
+  requiredCells?: Readonly<Record<string, string>>;
 }

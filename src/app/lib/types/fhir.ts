@@ -1004,7 +1004,7 @@ export interface PatientPayload {
 // ─────────────────────────────────────────────
 // ServiceRequest
 // Ref: https://www.hl7.org/fhir/servicerequest.html
-// Digunakan untuk permintaan pemeriksaan radiologi ke Satu Sehat.
+// Permintaan lab, radiologi, jadwal kontrol, EKG, dan rawat inap (SPRI).
 // ─────────────────────────────────────────────
 
 export type ServiceRequestStatus =
@@ -1030,71 +1030,64 @@ export type ServiceRequestIntent =
 export type ServiceRequestPriority = "routine" | "urgent" | "asap" | "stat";
 
 /**
- * Satu entri orderDetail — modality (DICOM) atau AE title.
- * Field coding bisa partial: modality memiliki code tapi tidak display;
- * AE title memiliki display tapi tidak code.
+ * Satu entri orderDetail. Coding bisa parsial: modalitas DICOM punya code
+ * tanpa display, AE title punya display tanpa code; rencana tindakan SPRI
+ * hanya `text`.
  */
 export interface ServiceRequestOrderDetail {
-  coding: Array<{ system?: string; code?: string; display?: string }>;
+  coding?: Array<{ system?: string; code?: string; display?: string }>;
+  text?: string;
+}
+
+/** CodeableConcept yang boleh hanya berisi teks (mis. alasan lab SIMGOS). */
+export interface ServiceRequestConcept {
+  coding?: FhirCoding[];
   text?: string;
 }
 
 /**
- * Payload ServiceRequest yang dikirim ke Satu Sehat.
- * Digunakan untuk permintaan pemeriksaan radiologi.
- * Sesuai FHIR R4 — field opsional ditandai "?".
+ * Payload ServiceRequest yang dikirim ke Satu Sehat. Field opsional ditandai "?".
+ * Pelaksana (performer) wajib di Satu Sehat (Rule 10377) walau opsional di FHIR.
  */
 export interface ServiceRequestPayload {
   resourceType: "ServiceRequest";
-  /** ID resource — wajib untuk PUT/PATCH */
+  /** ID resource — wajib untuk PUT (sama dengan ID di URL). */
   id?: string;
   /**
-   * Dua identifier:
-   * [0] Nomor ServiceRequest lokal (system: sys-ids.kemkes.go.id/servicerequest/{Org_id})
-   * [1] Nomor ACSN (use: usual, type: ACSN, system: sys-ids.kemkes.go.id/acsn/{Org_id})
+   * [0] No. permintaan (sys-ids.kemkes.go.id/servicerequest/{Org_id}, official);
+   * radiologi menambah ACSN (use usual, type ACSN, sys-ids.kemkes.go.id/acsn/{Org_id}).
    */
   identifier?: FhirIdentifier[];
-  /** Status permintaan */
   status: ServiceRequestStatus;
-  /** Intent permintaan — biasanya "original-order" untuk order radiologi */
   intent: ServiceRequestIntent;
-  /** Prioritas — routine | urgent | asap | stat */
   priority?: ServiceRequestPriority;
-  /**
-   * Kategori permintaan.
-   * Untuk radiologi: SNOMED 363679005 "Imaging"
-   */
-  category?: { coding: FhirCoding[] }[];
-  /**
-   * Kode prosedur — pair LOINC + KPTL.
-   * LOINC: kode internasional (e.g. 38036-0 "US Kidney")
-   * KPTL: kode tarif nasional Satu Sehat (e.g. 31537 "USG Ginjal")
-   */
+  /** Lab/Radiologi/Kontrol: SNOMED CT; EKG & SPRI: terminology.kemkes.go.id. */
+  category?: { coding: FhirCoding[]; text?: string }[];
+  /** Lab/Radiologi: LOINC (+ KPTL); Kontrol: SNOMED; EKG: ICD-9-CM + KPTL; SPRI: kemkes `spri`. */
   code: FhirCodeableConcept;
-  /**
-   * Detail order — modality DICOM + AE title.
-   * [0] Modality code (US, CT, MR, CR, dll.)
-   * [1] AE title perangkat (e.g. US0001)
-   */
+  /** Radiologi: modalitas DICOM + AE title; SPRI: rencana tindakan (`text`). */
   orderDetail?: ServiceRequestOrderDetail[];
-  /** Pasien yang diperiksa */
   subject: FhirReference;
-  /** Encounter terkait */
-  encounter: FhirReference;
-  /** Tanggal/waktu rencana pemeriksaan — ISO 8601 */
+  encounter?: FhirReference;
+  /** Waktu pemeriksaan / tanggal kontrol. */
   occurrenceDateTime?: string;
-  /** Tanggal/waktu order dibuat — ISO 8601 */
+  /** SPRI: rencana masuk rawat inap (`start`). */
+  occurrencePeriod?: { start?: string; end?: string };
+  /** Waktu order dibuat. */
   authoredOn?: string;
-  /** Dokter pengirim permintaan */
   requester?: FhirReference;
-  /** Radiolog/praktisi yang akan melakukan pemeriksaan */
+  /** Practitioner dan/atau Organization pelaksana. */
   performer?: FhirReference[];
-  /** Area tubuh yang diperiksa — SNOMED CT */
+  /** Kontrol: lokasi (Location) tempat kontrol. */
+  locationReference?: FhirReference[];
+  reasonCode?: ServiceRequestConcept[];
+  /** SPRI: Condition yang mendasari. */
+  reasonReference?: FhirReference[];
   bodySite?: { coding: FhirCoding[] }[];
-  /** Alasan/diagnosis — ICD-10 */
-  reasonCode?: { coding: FhirCoding[] }[];
-  /** Referensi pendukung (Observation, AllergyIntolerance, Procedure) */
   supportingInfo?: FhirReference[];
+  note?: { text: string }[];
+  /** Kontrol: instruksi untuk pasien. */
+  patientInstruction?: string;
 }
 
 // ─────────────────────────────────────────────
