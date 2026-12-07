@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { FileInputIcon, RotateCcwIcon, TriangleAlertIcon, WandSparklesIcon } from "lucide-react";
+import { FileInputIcon, FilePenLineIcon, RotateCcwIcon, TriangleAlertIcon, WandSparklesIcon } from "lucide-react";
 import { CopyButton } from "@/app/components/common/CopyButton";
 import { JsonView, toPrettyJson } from "@/app/components/common/JsonView";
 import { ENRICHED_LABEL, type DestaleInfo } from "@/app/lib/ihs/sync-client";
@@ -23,8 +23,13 @@ interface PayloadDialogProps {
   payload: PayloadState;
   keyLabel: string;
   resourceType: string;
-  /** Muat payload ke form Kirim manual (mode POST). */
-  onUse?: (payload: unknown, source: { key: string; destale?: DestaleInfo | null }) => void;
+  /** Muat payload ke form Kirim manual (POST, atau PUT untuk baris terkirim). */
+  onUse?: (payload: unknown, source: { key: string; destale?: DestaleInfo | null; method?: "POST" | "PUT" }) => void;
+  /**
+   * ID Satu Sehat baris terkirim → tampilkan "Gunakan untuk PUT" (body diberi
+   * `id` ini). Hanya untuk modul yang mengaktifkannya.
+   */
+  putId?: string | null;
   onCloseAutoFocus?: (event: Event) => void;
 }
 
@@ -32,7 +37,7 @@ interface PayloadDialogProps {
  * Pratinjau payload FHIR dari SIMGOS (read-only). Bisa ditutup dengan klik
  * di luar / Esc — isinya tidak bisa hilang karena hanya tampilan.
  */
-export function PayloadDialog({ payload, keyLabel, resourceType, onUse, onCloseAutoFocus }: PayloadDialogProps) {
+export function PayloadDialog({ payload, keyLabel, resourceType, onUse, putId, onCloseAutoFocus }: PayloadDialogProps) {
   const { key, data, loading, error } = payload;
   const json = useMemo(() => (data ? toPrettyJson(data.payload) : ""), [data]);
   const title = `Payload ${data?.resourceType ?? resourceType}`;
@@ -99,18 +104,37 @@ export function PayloadDialog({ payload, keyLabel, resourceType, onUse, onCloseA
         <DialogFooter className="sm:justify-between">
           <CopyButton value={json} text="Salin JSON" className={!data ? "invisible" : undefined} />
           {onUse && (
-            <Button
-              size="sm"
-              disabled={!data}
-              onClick={() => {
-                if (!data || !key) return;
-                onUse(data.payload, { key, destale: data.destale ?? null });
-                payload.close();
-              }}
-            >
-              <FileInputIcon aria-hidden data-icon="inline-start" />
-              Gunakan di form
-            </Button>
+            <div className="flex flex-wrap justify-end gap-2">
+              {putId && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!data}
+                  title={`PUT ke ${data?.resourceType ?? resourceType} ${putId} yang sudah ada di Satu Sehat`}
+                  onClick={() => {
+                    if (!data || !key) return;
+                    const body = data.payload && typeof data.payload === "object" ? data.payload : {};
+                    onUse({ ...body, id: putId }, { key, destale: data.destale ?? null, method: "PUT" });
+                    payload.close();
+                  }}
+                >
+                  <FilePenLineIcon aria-hidden data-icon="inline-start" />
+                  Gunakan untuk PUT
+                </Button>
+              )}
+              <Button
+                size="sm"
+                disabled={!data}
+                onClick={() => {
+                  if (!data || !key) return;
+                  onUse(data.payload, { key, destale: data.destale ?? null });
+                  payload.close();
+                }}
+              >
+                <FileInputIcon aria-hidden data-icon="inline-start" />
+                Gunakan di form
+              </Button>
+            </div>
           )}
         </DialogFooter>
       </DialogContent>

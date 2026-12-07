@@ -58,6 +58,8 @@ export interface SyncPanelProps {
   onBusyChange?: (busy: boolean) => void;
   /** Alat & saringan khusus modul (opsional). */
   extension?: SyncExtension;
+  /** Nilai baru → muat ulang daftar (mis. setelah bagian lain membuat baris). */
+  reloadSignal?: number;
 }
 
 /**
@@ -75,6 +77,7 @@ export function SyncPanel({
   onSummary,
   onBusyChange,
   extension: ext,
+  reloadSignal,
 }: SyncPanelProps) {
   // Sakelar payload (mis. performer default) → kueri rakitan payload yang sama
   // untuk pratinjau, Kirim antrian, dan Auto kirim.
@@ -125,6 +128,15 @@ export function SyncPanel({
   useEffect(() => onSummary?.(summary), [summary, onSummary]);
   useEffect(() => onBusyChange?.(busy), [busy, onBusyChange]);
 
+  // Sinyal dari luar panel (mis. Encounter baru dibuat) → muat ulang kueri saat ini.
+  const { reload } = list;
+  const lastSignal = useRef(reloadSignal);
+  useEffect(() => {
+    if (reloadSignal === lastSignal.current) return;
+    lastSignal.current = reloadSignal;
+    void reload();
+  }, [reloadSignal, reload]);
+
   const busyReason = toolBusy ? "Alat perbaikan data sedang berjalan" : "Proses kirim sedang berjalan";
   const queueReason = busy
     ? busyReason
@@ -150,6 +162,13 @@ export function SyncPanel({
   const PayloadSwitchIcon = ext?.payloadSwitch?.icon;
   const Tools = ext?.tools?.Component;
   const RowAction = ext?.RowAction;
+
+  const openPayload = (key: string) => {
+    returnFocus.capture();
+    payload.open(key);
+  };
+  // "Gunakan untuk PUT" hanya untuk baris terkirim (punya ID Satu Sehat).
+  const putId = ext?.putAutofill && payload.key ? (data?.rows.find((r) => r.key === payload.key)?.satuSehatId ?? null) : null;
 
   const run = (mode: RunMode) => {
     startedRef.current = true;
@@ -251,6 +270,7 @@ export function SyncPanel({
               update={list.update}
               apply={list.apply}
               setRowStates={setToolRowStates}
+              openPayload={openPayload}
             />
           </ToolsDisclosure>
         )}
@@ -273,10 +293,7 @@ export function SyncPanel({
           filtered={filtered}
           search={query.key ? { label: searchLabel, key: query.key } : null}
           onRetry={() => void list.reload()}
-          onOpenPayload={(key) => {
-            returnFocus.capture();
-            payload.open(key);
-          }}
+          onOpenPayload={openPayload}
           onOpenNote={(row) => {
             returnFocus.capture();
             note.openFor(row);
@@ -306,6 +323,7 @@ export function SyncPanel({
         keyLabel={keyLabel}
         resourceType={resourceType}
         onUse={onUsePayload ? (p, src) => onUsePayload(p, { module, ...src }) : undefined}
+        putId={putId}
         onCloseAutoFocus={returnFocus.onCloseAutoFocus}
       />
       <NoteDialog

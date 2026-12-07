@@ -14,6 +14,11 @@ export interface PayloadSource {
   module: string;
   key: string;
   destale?: DestaleInfo | null;
+  /**
+   * "Gunakan untuk PUT" (baris terkirim): form beralih ke PUT dan body sudah
+   * berisi `id` Satu Sehat. Bawaan POST.
+   */
+  method?: "POST" | "PUT";
 }
 
 export interface ResourceSubmitParams<P> {

@@ -487,6 +487,18 @@ export default function UiPreview() {
               <ArrowRightIcon data-icon="inline-end" aria-hidden />
             </Link>
           </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/encounter">
+              Buka pratinjau Encounter
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/encounter/2612080042">
+              Buka pratinjau rincian kunjungan
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
         </div>
       </Section>
 

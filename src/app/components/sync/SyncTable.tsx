@@ -1,10 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { BracesIcon, PencilIcon, RotateCcwIcon, SearchXIcon, StickyNoteIcon } from "lucide-react";
+import Link from "next/link";
+import { BracesIcon, LayersIcon, PencilIcon, RotateCcwIcon, SearchXIcon, StickyNoteIcon } from "lucide-react";
 import { CopyButton } from "@/app/components/common/CopyButton";
 import { MARK_META, MarkBadge, isMark, type Mark } from "@/app/components/common/MarkBadge";
 import { StatusBadge, type SyncStatus } from "@/app/components/common/StatusBadge";
+import { EncounterClassBadge, EncounterStatusBadge } from "@/app/components/modules/encounter/EncounterChips";
 import type { RowNote, SyncCell, SyncListResponse, SyncRow } from "@/app/lib/ihs/sync-client";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -218,6 +220,17 @@ export function SyncTable({
                 >
                   <span className="inline-flex items-center justify-end gap-1.5">
                     {renderRowAction?.(r)}
+                    {data.detailBase && (
+                      <Button asChild variant="ghost" size="xs" className="text-primary">
+                        <Link
+                          href={`${data.detailBase}/${encodeURIComponent(r.key)}`}
+                          aria-label={`Rincian ${data.keyLabel} ${r.key}`}
+                        >
+                          <LayersIcon aria-hidden data-icon="inline-start" />
+                          Rincian
+                        </Link>
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="xs"
@@ -264,6 +277,9 @@ function CellValue({ cell }: { cell: SyncCell }) {
   if (cell.value == null || cell.value === "") {
     return <span className="text-muted-foreground">—</span>;
   }
+  // Kode status & kelas kunjungan (Encounter) → chip berikon berlabel Indonesia.
+  if (cell.type === "status") return <EncounterStatusBadge value={cell.value} />;
+  if (cell.type === "class") return <EncounterClassBadge value={cell.value} />;
   if (cell.type === "code" || cell.type === "nik") {
     return <span className="font-mono text-xs text-muted-foreground">{cell.value}</span>;
   }

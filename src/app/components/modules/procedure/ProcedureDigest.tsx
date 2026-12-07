@@ -6,6 +6,7 @@ import {
   DigestProblem,
   digestStr as str,
   firstCoding,
+  fmtDigestDuration as fmtDuration,
   fmtDigestTime,
   isDigestObj as isObj,
   refOf,
@@ -13,24 +14,6 @@ import {
   type DigestObj as Obj,
 } from "@/app/components/modules/form/DigestCard";
 import { STATUS_LABEL, STATUS_OPTIONS, categoryOf, presetForCode, systemLabel } from "./procedure-options";
-
-// Intl.DurationFormat (Baseline 2025) belum ada di lib TypeScript proyek.
-type DurationFormatCtor = new (locale: string, opts: { style: "short" }) => {
-  format(d: { days?: number; hours?: number; minutes?: number }): string;
-};
-const DurationFormat = (Intl as unknown as { DurationFormat?: DurationFormatCtor }).DurationFormat;
-const durationFmt = DurationFormat ? new DurationFormat("id-ID", { style: "short" }) : null;
-
-/** Selisih menit → "1 j, 30 mnt" (cadangan sederhana bila DurationFormat tidak ada). */
-function fmtDuration(totalMinutes: number): string {
-  const days = Math.floor(totalMinutes / 1440);
-  const hours = Math.floor((totalMinutes % 1440) / 60);
-  const minutes = totalMinutes % 60;
-  if (totalMinutes === 0) return "< 1 mnt";
-  const parts = { ...(days ? { days } : {}), ...(hours ? { hours } : {}), ...(minutes ? { minutes } : {}) };
-  if (durationFmt) return durationFmt.format(parts);
-  return [days && `${days} hr`, hours && `${hours} j`, minutes && `${minutes} mnt`].filter(Boolean).join(" ");
-}
 
 /** "ICD-10 A15.0 · Tuberculosis of lung…" dari CodeableConcept pertama di array. */
 function codedText(list: unknown): string | null {

@@ -1,19 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  CalendarRangeIcon,
   DatabaseIcon,
   FileStackIcon,
   FlaskConicalIcon,
-  PlayIcon,
-  SquareIcon,
   ThermometerIcon,
   WrenchIcon,
   type LucideIcon,
 } from "lucide-react";
 import { useReturnFocus } from "@/app/components/common/use-return-focus";
 import type { SyncToolsProps } from "@/app/components/sync/extension";
+import { ScopeToggle, ToolCard, rangeLabelOf, type ToolOutcome as Outcome, type ToolScope as Scope } from "@/app/components/sync/ToolCard";
 import {
   SYNC_BATCH,
   payloadUrl,
@@ -32,19 +30,12 @@ import {
   AlertDialogMedia,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { cn } from "@/lib/utils";
 
 const fmt = (n: number) => n.toLocaleString("id-ID");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type ToolId = "lab-recon" | "lab-reput" | "dr-trigger" | "ttv-issued";
 type Step = "pilot" | "all";
-type Scope = "semua" | "rentang";
 
 interface Wait {
   secs: number;
@@ -55,11 +46,6 @@ interface Wait {
 interface Pending {
   tool: ToolId;
   step: Step;
-}
-
-interface Outcome {
-  tone: "ok" | "warn" | "fail";
-  text: string;
 }
 
 /**
@@ -107,12 +93,8 @@ export function ObservationTools({
     [],
   );
 
-  const hasRange = Boolean(query.from || query.to);
-  const rangeLabel = query.from
-    ? query.to && query.to !== query.from
-      ? `${query.from} s/d ${query.to}`
-      : query.from
-    : (query.to ?? "");
+  const rangeLabel = rangeLabelOf(query.from, query.to);
+  const hasRange = rangeLabel !== "";
   // Pilot TTV berlaku untuk lingkup saat diuji; ganti lingkup → uji lagi.
   const ttvPilotReady = pilotDone["ttv-issued"] === ttvScope && (ttvScope === "semua" || hasRange);
 
@@ -515,30 +497,13 @@ export function ObservationTools({
           }
           outcome={outcome["ttv-issued"]}
           extra={
-            <ToggleGroup
-              type="single"
-              variant="segmented"
-              size="sm"
+            <ScopeToggle
               value={ttvScope}
-              onValueChange={(v) => {
-                if (!v || running || (v === "rentang" && !hasRange)) return;
-                setTtvScope(v as Scope);
-              }}
-              aria-label="Lingkup issued TTV"
-            >
-              <ToggleGroupItem value="semua" aria-disabled={running !== null || undefined} className="px-2.5">
-                Semua
-              </ToggleGroupItem>
-              <ToggleGroupItem
-                value="rentang"
-                aria-disabled={running !== null || !hasRange || undefined}
-                title={hasRange ? `No. Pendaftaran pada ${rangeLabel}` : "Pilih rentang tanggal di saringan dulu"}
-                className="gap-1.5 px-2.5 aria-disabled:opacity-60"
-              >
-                <CalendarRangeIcon aria-hidden data-icon="inline-start" />
-                {hasRange ? rangeLabel : "Rentang tanggal"}
-              </ToggleGroupItem>
-            </ToggleGroup>
+              onChange={setTtvScope}
+              rangeLabel={rangeLabel}
+              locked={running !== null}
+              label="Lingkup issued TTV"
+            />
           }
           primary={{ label: "Uji 1 pemeriksaan", onClick: () => ask("ttv-issued", "pilot") }}
           secondary={
@@ -661,158 +626,5 @@ function ConfirmBody({
         </AlertDialogAction>
       </AlertDialogFooter>
     </>
-  );
-}
-
-const OUTCOME_TONE: Record<Outcome["tone"], string> = {
-  ok: "text-success",
-  warn: "text-warning",
-  fail: "text-destructive",
-};
-
-/**
- * Satu alat: judul, penjelasan satu paragraf, kemajuan, hasil terakhir, dan
- * tombol kecil. Tombol utama tetap elemen yang sama saat berganti menjadi
- * "Hentikan" → fokus tidak hilang ketika proses dimulai.
- */
-function ToolCard({
-  icon: Icon,
-  group,
-  groupIcon: GroupIcon,
-  title,
-  description,
-  progress,
-  outcome,
-  extra,
-  primary,
-  secondary,
-  lockReason,
-  buttonRef,
-  running,
-  stopping,
-  onStop,
-}: {
-  icon: LucideIcon;
-  group: string;
-  groupIcon: LucideIcon;
-  title: string;
-  description: string;
-  progress: string | null;
-  outcome?: Outcome;
-  extra?: ReactNode;
-  primary: { label: string; onClick: () => void };
-  secondary?: { label: string; onClick: () => void } | null;
-  lockReason: string | null;
-  buttonRef: (el: HTMLButtonElement | null) => void;
-  running: boolean;
-  stopping?: boolean;
-  /** Ada → alat berupa loop yang bisa dihentikan. */
-  onStop?: () => void;
-}) {
-  const canStop = running && onStop;
-  const locked = !running && lockReason !== null;
-  return (
-    <section
-      aria-label={title}
-      aria-busy={running || undefined}
-      className={cn(
-        "flex flex-col gap-2 rounded-lg bg-card p-3 ring-1 ring-foreground/5 transition-shadow motion-reduce:transition-none",
-        running && "ring-running/40",
-      )}
-    >
-      <div className="flex items-start gap-2.5">
-        <span
-          aria-hidden
-          className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground",
-            running && "bg-running-muted text-running",
-          )}
-        >
-          <Icon className="size-3.5" />
-        </span>
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium">
-            {title}
-            <Badge variant="secondary" className="font-normal text-muted-foreground">
-              <GroupIcon aria-hidden data-icon="inline-start" />
-              {group}
-            </Badge>
-          </p>
-          <p className="text-xs text-pretty text-muted-foreground">{description}</p>
-        </div>
-      </div>
-
-      {extra && <div className="pl-9.5">{extra}</div>}
-
-      <div className="flex flex-wrap items-center gap-2 pl-9.5">
-        <LockTip reason={locked ? lockReason : null}>
-        <Button
-          ref={buttonRef}
-          size="xs"
-          variant={canStop ? "outline" : "secondary"}
-          aria-disabled={locked || (running && !canStop) || stopping || undefined}
-          onClick={() => {
-            if (canStop) {
-              if (!stopping) onStop();
-              return;
-            }
-            if (!locked && !running) primary.onClick();
-          }}
-          className={cn(
-            (locked || stopping || (running && !canStop)) && "cursor-not-allowed opacity-60",
-            canStop && "text-destructive",
-          )}
-        >
-          {running ? (
-            canStop ? (
-              <SquareIcon aria-hidden data-icon="inline-start" className="fill-current" />
-            ) : (
-              <Spinner data-icon="inline-start" />
-            )
-          ) : (
-            <PlayIcon aria-hidden data-icon="inline-start" />
-          )}
-          {running ? (canStop ? (stopping ? "Menghentikan…" : "Hentikan") : "Memproses…") : primary.label}
-        </Button>
-        </LockTip>
-        {secondary && !running && (
-          <LockTip reason={locked ? lockReason : null}>
-            <Button
-              size="xs"
-              aria-disabled={locked || undefined}
-              onClick={() => !locked && secondary.onClick()}
-              className={cn(locked && "cursor-not-allowed opacity-60")}
-            >
-              <PlayIcon aria-hidden data-icon="inline-start" />
-              {secondary.label}
-            </Button>
-          </LockTip>
-        )}
-        {progress && (
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-running tabular-nums">
-            {canStop && <Spinner className="size-3" />}
-            {progress}
-          </span>
-        )}
-      </div>
-
-      {/* Selalu terpasang (live region); kosong → sr-only agar tidak memakan jarak. */}
-      <p role="status" className={cn("pl-9.5 text-xs text-pretty empty:sr-only", outcome && OUTCOME_TONE[outcome.tone])}>
-        {!running && outcome ? outcome.text : ""}
-      </p>
-    </section>
-  );
-}
-
-/** Tooltip alasan saat tombol dikunci (tombol tetap bisa difokus lewat aria-disabled). */
-// Pohon selalu sama (Tooltip tetap terpasang) → tombol tidak di-remount saat
-// status kunci berubah, jadi fokus tidak hilang.
-function LockTip({ reason, children }: { reason: string | null; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Tooltip open={reason ? open : false} onOpenChange={setOpen}>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent className="max-w-64 text-pretty">{reason}</TooltipContent>
-    </Tooltip>
   );
 }
