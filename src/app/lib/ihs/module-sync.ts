@@ -143,6 +143,24 @@ function fmtDateTime(raw: unknown): string | null {
   }
 }
 
+const YYMMDD_FMT = new Intl.DateTimeFormat("id-ID", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+/** Awalan YYMMDD → "05 Des 2026"; null bila bukan tanggal yang sah. */
+function fmtYymmdd(raw: unknown): string | null {
+  const m = /^(\d{2})(\d{2})(\d{2})/.exec(raw == null ? "" : String(raw));
+  if (!m) return null;
+  const [y, mo, d] = [2000 + Number(m[1]), Number(m[2]) - 1, Number(m[3])];
+  const t = Date.UTC(y, mo, d);
+  const back = new Date(t);
+  if (back.getUTCMonth() !== mo || back.getUTCDate() !== d) return null;
+  return YYMMDD_FMT.format(t);
+}
+
 function formatCell(raw: unknown, type: SyncCellType): string | null {
   switch (type) {
     case "json-name":
@@ -154,6 +172,8 @@ function formatCell(raw: unknown, type: SyncCellType): string | null {
       return fmtDate(raw);
     case "datetime":
       return fmtDateTime(raw);
+    case "yymmdd":
+      return fmtYymmdd(raw);
     case "code":
     case "text":
     default:

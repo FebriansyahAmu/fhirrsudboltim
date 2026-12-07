@@ -5,6 +5,7 @@ import type { LucideIcon } from "lucide-react";
 import { SCROLL_ROW } from "@/app/components/common/scroll-row";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
+import type { SyncExtension } from "./extension";
 import { SyncPanel, type SyncPanelProps } from "./SyncPanel";
 
 /** Satu sumber tabel SIMGOS untuk sebuah resource (mis. Anamnesis / Diagnosa). */
@@ -16,6 +17,8 @@ export interface SyncKind {
   short: string;
   icon: LucideIcon;
   description: string;
+  /** Alat & saringan khusus sumber ini (mis. Observation Umum/TTV). */
+  extension?: SyncExtension;
 }
 
 interface SyncKindPanelProps {
@@ -54,6 +57,7 @@ export function SyncKindPanel({ resourceType, kinds, onUsePayload, onSummary }: 
       onUsePayload={onUsePayload}
       onSummary={onSummary}
       onBusyChange={setBusy}
+      extension={active.extension}
       headerExtra={
         kinds.length > 1 ? (
           <KindPicker

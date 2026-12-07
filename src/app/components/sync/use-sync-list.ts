@@ -16,6 +16,7 @@ const INITIAL_QUERY: ListQuery = {
   to: null,
   hideNoted: false,
   key: "",
+  jenis: "",
 };
 
 export interface SyncList {

@@ -16,7 +16,9 @@ export type SyncCellType =
   | "date"
   | "datetime"
   | "code"
-  | "status";
+  | "status"
+  /** Tanggal dari awalan YYMMDD (mis. No. Pendaftaran "2612051006" → 05 Des 2026). */
+  | "yymmdd";
 
 /** Satu ketergantungan referensi (resource lain yang harus terkirim dulu). */
 export interface DependsRef {
@@ -943,7 +945,9 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
       { col: "code", label: "Kode", type: "code", jsonPath: "$.coding[0].code" },
       { col: "status", label: "Status", type: "code" },
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
-      { col: "performedPeriod", label: "Waktu", type: "date", jsonPath: "$.start" },
+      // SIMGOS tidak pernah mengisi performedPeriod → tanggal diambil dari
+      // No. Pendaftaran (selaras dengan saringan tanggal).
+      { col: "nopen", label: "Tgl. daftar", type: "yymmdd" },
     ],
     dateKey: { kind: "yymmdd-prefix", keyLength: 10, col: "nopen" },
     dependsOn: { refCol: "encounter", refPath: "$.reference", label: "Encounter" },
@@ -964,7 +968,9 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
       { col: "code", label: "Kode", type: "code", jsonPath: "$.coding[0].code" },
       { col: "status", label: "Status", type: "code" },
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
-      { col: "performedPeriod", label: "Waktu", type: "date", jsonPath: "$.start" },
+      // SIMGOS tidak pernah mengisi performedPeriod → tanggal diambil dari
+      // No. Pendaftaran (selaras dengan saringan tanggal).
+      { col: "nopen", label: "Tgl. daftar", type: "yymmdd" },
     ],
     dateKey: { kind: "yymmdd-prefix", keyLength: 10, col: "nopen" },
     dependsOn: { refCol: "encounter", refPath: "$.reference", label: "Encounter" },
