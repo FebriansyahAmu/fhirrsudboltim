@@ -267,7 +267,7 @@ function CellValue({ cell }: { cell: SyncCell }) {
   if (cell.type === "code" || cell.type === "nik") {
     return <span className="font-mono text-xs text-muted-foreground">{cell.value}</span>;
   }
-  if (cell.type === "date" || cell.type === "datetime") {
+  if (cell.type === "date" || cell.type === "datetime" || cell.type === "yymmdd") {
     return <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">{cell.value}</span>;
   }
   return (
