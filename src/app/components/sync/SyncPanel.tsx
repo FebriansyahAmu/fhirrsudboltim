@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { DatabaseIcon, ListChecksIcon, ZapIcon } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChevronRightIcon, DatabaseIcon, ListChecksIcon, WrenchIcon, ZapIcon } from "lucide-react";
 import { toast } from "sonner";
 import { PagerBar } from "@/app/components/common/PagerBar";
 import { useReturnFocus } from "@/app/components/common/use-return-focus";
@@ -18,8 +18,11 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import type { SyncExtension } from "./extension";
 import { NoteDialog } from "./NoteDialog";
 import { PayloadDialog } from "./PayloadDialog";
 import { RunConfirmDialog } from "./RunConfirmDialog";
@@ -29,7 +32,7 @@ import { SyncToolbar } from "./SyncToolbar";
 import { usePayload } from "./use-payload";
 import { useRowNote } from "./use-row-note";
 import { useSyncList } from "./use-sync-list";
-import { useSyncRunner, type RunMode } from "./use-sync-runner";
+import { useSyncRunner, type RowRunState, type RunMode } from "./use-sync-runner";
 
 const fmt = (n: number) => n.toLocaleString("id-ID");
 
@@ -53,6 +56,8 @@ export interface SyncPanelProps {
   onSummary?: (summary: SummaryCounts | null) => void;
   /** Proses kirim mulai/berhenti (mis. untuk mengunci kontrol di luar panel). */
   onBusyChange?: (busy: boolean) => void;
+  /** Alat & saringan khusus modul (opsional). */
+  extension?: SyncExtension;
 }
 
 /**
@@ -69,11 +74,21 @@ export function SyncPanel({
   onUsePayload,
   onSummary,
   onBusyChange,
+  extension: ext,
 }: SyncPanelProps) {
+  // Sakelar payload (mis. performer default) → kueri rakitan payload yang sama
+  // untuk pratinjau, Kirim antrian, dan Auto kirim.
+  const [payloadFlag, setPayloadFlag] = useState(false);
+  const payloadParams = ext?.payloadSwitch && payloadFlag ? `${ext.payloadSwitch.param}=1` : "";
   const list = useSyncList(module);
-  const runner = useSyncRunner(module, list);
-  const payload = usePayload(module);
+  const runner = useSyncRunner(module, list, payloadParams);
+  const payload = usePayload(module, payloadParams);
   const note = useRowNote(module, list);
+  // Alat perbaikan data: sedang berjalan + status baris yang diprosesnya.
+  const [toolBusy, setToolBusy] = useState(false);
+  const [toolRowStates, setToolRowStates] = useState<Record<string, RowRunState>>({});
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [rowFilterOn, setRowFilterOn] = useState(false);
   const [confirm, setConfirm] = useState<RunMode | null>(null);
   // Satu dialog terbuka pada satu waktu → satu penyimpan fokus cukup.
   const returnFocus = useReturnFocus();
@@ -81,7 +96,15 @@ export function SyncPanel({
   const startedRef = useRef(false);
 
   const { query, data, notes, loading } = list;
-  const busy = runner.mode !== null;
+  const sendBusy = runner.mode !== null;
+  const busy = sendBusy || toolBusy;
+  const jenisOption = ext?.jenis?.options.find((o) => o.value === query.jenis);
+  const rowFilter = rowFilterOn ? jenisOption?.rowFilter : undefined;
+  // Saringan tampilan (halaman ini saja) — tidak mengubah hitungan/paginasi server.
+  const shownData = useMemo(
+    () => (data && rowFilter ? { ...data, rows: data.rows.filter(rowFilter.test) } : data),
+    [data, rowFilter],
+  );
   const summary = data?.summary ?? null;
   const keyLabel = data?.keyLabel ?? "Ref";
   const searchLabel = data?.searchLabel ?? keyLabel;
@@ -92,7 +115,8 @@ export function SyncPanel({
     [data, notes],
   );
   const autoEstimate = unsentForFilter(summary, query.filter);
-  const filtered = query.filter !== "semua" || Boolean(query.note || query.from || query.hideNoted);
+  const filtered =
+    query.filter !== "semua" || Boolean(query.note || query.from || query.hideNoted || query.jenis || rowFilter);
 
   // Ringkasan antrian hanya berlaku untuk halaman/saringan saat dijalankan.
   const { clearQueueSummary } = runner;
@@ -101,15 +125,16 @@ export function SyncPanel({
   useEffect(() => onSummary?.(summary), [summary, onSummary]);
   useEffect(() => onBusyChange?.(busy), [busy, onBusyChange]);
 
+  const busyReason = toolBusy ? "Alat perbaikan data sedang berjalan" : "Proses kirim sedang berjalan";
   const queueReason = busy
-    ? "Proses kirim sedang berjalan"
+    ? busyReason
     : !data
       ? "Memuat data…"
       : eligible === 0
         ? "Tidak ada baris siap di halaman ini — yang terkirim, bercatatan, atau menunggu referensi dilewati"
         : null;
   const autoReason = busy
-    ? "Proses kirim sedang berjalan"
+    ? busyReason
     : !data
       ? "Memuat data…"
       : query.note
@@ -120,7 +145,11 @@ export function SyncPanel({
 
   const dateScope = query.from ? (query.to && query.to !== query.from ? `${query.from} s/d ${query.to}` : query.from) : null;
   const keyScope = query.key ? `${searchLabel} berawalan “${query.key}”` : null;
-  const scope = [FILTER_LABEL[query.filter], dateScope, keyScope].filter(Boolean).join(" · ");
+  const jenisScope = query.jenis && jenisOption ? `jenis ${jenisOption.label}` : null;
+  const scope = [FILTER_LABEL[query.filter], jenisScope, dateScope, keyScope].filter(Boolean).join(" · ");
+  const PayloadSwitchIcon = ext?.payloadSwitch?.icon;
+  const Tools = ext?.tools?.Component;
+  const RowAction = ext?.RowAction;
 
   const run = (mode: RunMode) => {
     startedRef.current = true;
@@ -142,6 +171,16 @@ export function SyncPanel({
           {description && <CardDescription className="text-pretty">{description}</CardDescription>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {ext?.payloadSwitch && PayloadSwitchIcon && (
+            <PayloadSwitch
+              label={ext.payloadSwitch.label}
+              hint={ext.payloadSwitch.hint}
+              icon={PayloadSwitchIcon}
+              checked={payloadFlag}
+              locked={busy}
+              onChange={setPayloadFlag}
+            />
+          )}
           <ActionButton
             variant="outline"
             icon={ListChecksIcon}
@@ -179,9 +218,42 @@ export function SyncPanel({
           data={data}
           loading={loading}
           busy={busy}
-          onChange={(patch) => void list.update(patch)}
+          jenis={ext?.jenis}
+          rowFilter={
+            jenisOption?.rowFilter
+              ? { ...jenisOption.rowFilter, on: rowFilterOn, onChange: setRowFilterOn }
+              : undefined
+          }
+          onChange={(patch) => {
+            if (patch.jenis !== undefined && patch.jenis !== query.jenis) setRowFilterOn(false);
+            void list.update(patch);
+          }}
           onRefresh={() => void list.reload()}
         />
+
+        {ext?.tools && Tools && (
+          <ToolsDisclosure
+            title={ext.tools.title}
+            description={ext.tools.description}
+            count={ext.tools.count}
+            running={toolBusy}
+            open={toolsOpen}
+            onOpenChange={setToolsOpen}
+          >
+            <Tools
+              module={module}
+              query={query}
+              data={data}
+              loading={loading}
+              sendBusy={sendBusy}
+              setBusy={setToolBusy}
+              reload={list.reload}
+              update={list.update}
+              apply={list.apply}
+              setRowStates={setToolRowStates}
+            />
+          </ToolsDisclosure>
+        )}
 
         <RunStatus runner={runner} stopRef={stopBtnRef} />
 
@@ -192,11 +264,11 @@ export function SyncPanel({
         )}
 
         <SyncTable
-          data={data}
+          data={shownData}
           notes={notes}
           loading={loading}
           error={list.error}
-          rowStates={runner.rowStates}
+          rowStates={toolBusy ? { ...runner.rowStates, ...toolRowStates } : runner.rowStates}
           dependsOn={dependsOn}
           filtered={filtered}
           search={query.key ? { label: searchLabel, key: query.key } : null}
@@ -209,6 +281,12 @@ export function SyncPanel({
             returnFocus.capture();
             note.openFor(row);
           }}
+          renderRowAction={
+            RowAction
+              ? (row) => <RowAction module={module} row={row} locked={busy} reload={list.reload} />
+              : undefined
+          }
+          renderSentBadge={ext?.sentBadge}
         />
 
         {data && (
@@ -256,6 +334,115 @@ export function SyncPanel({
         }}
       />
     </Card>
+  );
+}
+
+/**
+ * Sakelar kueri payload di kepala panel. Tetap bisa difokus saat dikunci
+ * (`aria-disabled`) agar fokus tidak hilang ketika proses kirim dimulai.
+ */
+function PayloadSwitch({
+  label,
+  hint,
+  icon: Icon,
+  checked,
+  locked,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  icon: typeof ZapIcon;
+  checked: boolean;
+  locked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  const id = useId();
+  const hintId = `${id}-hint`;
+  return (
+    <Tooltip>
+      {/* Pemicu = pembungkus, bukan Switch: TooltipTrigger asChild menimpa
+          data-state Switch ("closed") sehingga warna track hilang. Fokus pada
+          Switch tetap membuka tooltip (focus menggelembung). */}
+      <TooltipTrigger asChild>
+        <div
+          className={cn(
+            "flex h-7 items-center gap-2 rounded-lg bg-muted px-2.5 transition-colors motion-reduce:transition-none dark:bg-input/30",
+            checked && "bg-accent text-accent-foreground dark:bg-accent",
+            locked && "opacity-60",
+          )}
+        >
+          <Switch
+            id={id}
+            size="sm"
+            checked={checked}
+            aria-disabled={locked || undefined}
+            aria-describedby={hintId}
+            // Track mati lebih tegas di atas latar bisu (bawaan --input terlalu pucat).
+            className="data-unchecked:bg-foreground/20 dark:data-unchecked:bg-foreground/25"
+            onCheckedChange={(v) => !locked && onChange(v)}
+          />
+          <Label htmlFor={id} className="gap-1.5 text-xs font-medium whitespace-nowrap">
+            <Icon aria-hidden className={cn("size-3.5", checked ? "text-primary" : "text-muted-foreground")} />
+            {label}
+          </Label>
+          <span id={hintId} className="sr-only">
+            {hint}
+          </span>
+        </div>
+      </TooltipTrigger>
+      <TooltipContent aria-hidden className="max-w-72 text-pretty">
+        {locked ? "Dikunci selama proses berjalan" : hint}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * Bagian lipat "Alat perbaikan data" (tertutup secara bawaan). Isi tetap
+ * terpasang saat dilipat → alat yang berjalan tidak terhenti.
+ */
+function ToolsDisclosure({
+  title,
+  description,
+  count,
+  running,
+  open,
+  onOpenChange,
+  children,
+}: {
+  title: string;
+  description: string;
+  count: number;
+  running: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <details
+      open={open}
+      onToggle={(e) => onOpenChange(e.currentTarget.open)}
+      className="group/tools rounded-lg bg-muted/50 dark:bg-input/20"
+    >
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg px-3 py-2 outline-hidden select-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/80 dark:hover:bg-input/30 [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground transition-transform group-open/tools:rotate-90 motion-reduce:transition-none"
+        />
+        <WrenchIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
+        <span className="text-sm font-medium">{title}</span>
+        <span className="text-xs text-muted-foreground tabular-nums">{count} alat</span>
+        {running && (
+          <Badge variant="secondary" className="bg-running-muted text-running">
+            Berjalan
+          </Badge>
+        )}
+        <span className="basis-full pl-6 text-xs text-pretty text-muted-foreground @2xl/sync:ml-auto @2xl/sync:basis-auto @2xl/sync:pl-0">
+          {description}
+        </span>
+      </summary>
+      <div className="px-3 pt-1 pb-3">{children}</div>
+    </details>
   );
 }
 

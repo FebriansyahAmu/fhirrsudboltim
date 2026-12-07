@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { BracesIcon, PencilIcon, RotateCcwIcon, SearchXIcon, StickyNoteIcon } from "lucide-react";
 import { CopyButton } from "@/app/components/common/CopyButton";
 import { MARK_META, MarkBadge, isMark, type Mark } from "@/app/components/common/MarkBadge";
@@ -77,6 +78,10 @@ interface SyncTableProps {
   onRetry: () => void;
   onOpenPayload: (key: string) => void;
   onOpenNote: (row: SyncRow) => void;
+  /** Aksi tambahan per baris (sebelum Payload). */
+  renderRowAction?: (row: SyncRow) => ReactNode;
+  /** Lencana tambahan untuk baris terkirim. */
+  renderSentBadge?: (row: SyncRow) => ReactNode;
 }
 
 export function SyncTable({
@@ -91,6 +96,8 @@ export function SyncTable({
   onRetry,
   onOpenPayload,
   onOpenNote,
+  renderRowAction,
+  renderSentBadge,
 }: SyncTableProps) {
   if (error && !data) {
     return (
@@ -121,7 +128,7 @@ export function SyncTable({
             {search
               ? `Tidak ada ${search.label} berawalan “${search.key}”${filtered ? " pada saringan ini" : ""}. Periksa nomornya, ubah saringan, atau hapus pencarian.`
               : filtered
-                ? "Tidak ada data untuk saringan ini. Ubah status, tanggal, atau saringan catatan."
+                ? "Tidak ada data untuk saringan ini. Ubah status, jenis, tanggal, atau saringan catatan."
                 : "Belum ada data di tabel SIMGOS untuk modul ini."}
           </EmptyDescription>
         </EmptyHeader>
@@ -193,7 +200,7 @@ export function SyncTable({
                   </TableCell>
                 ))}
                 <TableCell data-label="Status kirim" className={cn("py-2", STACK.cell, STACK.status)}>
-                  <SendStatus row={r} run={run} dependsOn={dependsOn} />
+                  <SendStatus row={r} run={run} dependsOn={dependsOn} badge={renderSentBadge?.(r)} />
                 </TableCell>
                 <TableCell
                   data-label="Catatan"
@@ -209,15 +216,18 @@ export function SyncTable({
                     "@max-5xl/sync:flex @max-5xl/sync:items-end @max-5xl/sync:justify-end @max-5xl/sync:p-0",
                   )}
                 >
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    onClick={() => onOpenPayload(r.key)}
-                    aria-label={`Lihat payload ${data.keyLabel} ${r.key}`}
-                  >
-                    <BracesIcon aria-hidden data-icon="inline-start" />
-                    Payload
-                  </Button>
+                  <span className="inline-flex items-center justify-end gap-1.5">
+                    {renderRowAction?.(r)}
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => onOpenPayload(r.key)}
+                      aria-label={`Lihat payload ${data.keyLabel} ${r.key}`}
+                    >
+                      <BracesIcon aria-hidden data-icon="inline-start" />
+                      Payload
+                    </Button>
+                  </span>
                 </TableCell>
               </TableRow>
             );
@@ -271,10 +281,12 @@ function SendStatus({
   row,
   run,
   dependsOn,
+  badge,
 }: {
   row: SyncRow;
   run: RowRunState | undefined;
   dependsOn: string;
+  badge?: ReactNode;
 }) {
   if (run) {
     const meta = RUN_STATUS[run];
@@ -283,7 +295,10 @@ function SendStatus({
   if (row.sent) {
     return (
       <span className="flex min-w-0 flex-col items-start gap-0.5 @max-5xl/sync:items-end">
-        <StatusBadge status="sent" />
+        <span className="flex flex-wrap items-center gap-1">
+          <StatusBadge status="sent" />
+          {badge}
+        </span>
         {row.satuSehatId && (
           <span className="flex max-w-40 min-w-0 items-center gap-0.5">
             <span className="truncate font-mono text-[11px] text-muted-foreground" title={row.satuSehatId}>

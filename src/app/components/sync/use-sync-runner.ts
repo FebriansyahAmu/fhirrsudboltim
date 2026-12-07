@@ -55,7 +55,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Logika identik dengan ModuleSyncPanel; baris gagal mendapat catatan kuning
  * otomatis di server sehingga tidak dikirim ulang di run berikutnya.
  */
-export function useSyncRunner(module: string, list: SyncList): SyncRunner {
+export function useSyncRunner(module: string, list: SyncList, payloadParams = ""): SyncRunner {
   const [mode, setMode] = useState<RunMode | null>(null);
   const [rowStates, setRowStates] = useState<Record<string, RowRunState>>({});
   const [stats, setStats] = useState({ ok: 0, fail: 0, processed: 0 });
@@ -65,6 +65,11 @@ export function useSyncRunner(module: string, list: SyncList): SyncRunner {
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const stopRef = useRef(false);
   const modeRef = useRef<RunMode | null>(null);
+  // Dibaca saat run dimulai (sakelar dikunci selama berjalan).
+  const paramsRef = useRef(payloadParams);
+  useEffect(() => {
+    paramsRef.current = payloadParams;
+  }, [payloadParams]);
 
   // Hentikan loop bila komponen dilepas (mis. pindah jenis CarePlan).
   useEffect(
@@ -105,12 +110,13 @@ export function useSyncRunner(module: string, list: SyncList): SyncRunner {
     setQueueTotal(eligible.length);
     setRowStates(Object.fromEntries(eligible.map((r) => [r.key, "pending" as RowRunState])));
 
+    const payloadParams = paramsRef.current;
     let ok = 0;
     let fail = 0;
     for (const r of eligible) {
       if (stopRef.current) break;
       setRowStates((s) => ({ ...s, [r.key]: "sending" }));
-      const outcome = await sendRow(module, r.key, { shouldStop: () => stopRef.current });
+      const outcome = await sendRow(module, r.key, { shouldStop: () => stopRef.current, payloadParams });
       if (outcome === "stopped") break;
       if (outcome === "ok") ok++;
       else fail++;
@@ -134,6 +140,7 @@ export function useSyncRunner(module: string, list: SyncList): SyncRunner {
 
     // Snapshot filter aktif (kontrol dinonaktifkan selama berjalan).
     const q = list.query;
+    const payloadParams = paramsRef.current;
 
     // Hitung mundur jeda (detik), tampil di UI. false bila dihentikan.
     const countdown = async (secs: number, reason: RunWait["reason"]) => {
@@ -195,6 +202,7 @@ export function useSyncRunner(module: string, list: SyncList): SyncRunner {
             const outcome = await sendRow(module, r.key, {
               shouldStop: () => stopRef.current,
               backoff,
+              payloadParams,
             });
             if (outcome === "stopped") break;
             if (outcome === "ok") {

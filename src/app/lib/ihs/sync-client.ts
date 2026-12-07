@@ -157,6 +157,11 @@ export interface ListQuery {
    * mengabaikan saringan catatan selama pencarian aktif.
    */
   key: string;
+  /**
+   * Sub-saringan jenis di server (mis. Observation `lab` / `ttv`); "" = semua.
+   * Hanya untuk modul yang mendukungnya (lihat `SyncExtension.jenis`).
+   */
+  jenis: string;
 }
 
 export function listUrl(module: string, q: ListQuery): string {
@@ -166,7 +171,17 @@ export function listUrl(module: string, q: ListQuery): string {
   if (q.to) sp.set("to", q.to);
   if (q.hideNoted) sp.set("noted", "exclude");
   if (q.key) sp.set("key", q.key);
+  if (q.jenis) sp.set("jenis", q.jenis);
   return `/api/ihs/${encodeURIComponent(module)}?${sp}`;
+}
+
+/**
+ * URL payload satu baris. `params` = kueri tambahan yang memengaruhi rakitan
+ * payload (mis. `performerDefault=1`), dipakai sama oleh pratinjau & kirim.
+ */
+export function payloadUrl(module: string, key: string, params = ""): string {
+  const base = `/api/ihs/${encodeURIComponent(module)}/${encodeURIComponent(key)}`;
+  return params ? `${base}?${params}` : base;
 }
 
 export type SendOutcome = "ok" | "fail" | "stopped";
@@ -178,6 +193,8 @@ interface SendRowOptions {
    * sama (setelah menunggu), false bila dihentikan. Tanpa backoff: 429 = gagal.
    */
   backoff?: (res: Response) => Promise<boolean>;
+  /** Kueri tambahan untuk rakitan payload (lihat `payloadUrl`). */
+  payloadParams?: string;
 }
 
 /**
@@ -188,16 +205,14 @@ interface SendRowOptions {
 export async function sendRow(
   module: string,
   key: string,
-  { shouldStop, backoff }: SendRowOptions,
+  { shouldStop, backoff, payloadParams }: SendRowOptions,
 ): Promise<SendOutcome> {
   for (;;) {
     if (shouldStop()) return "stopped";
 
     let pres: Response;
     try {
-      pres = await fetch(`/api/ihs/${encodeURIComponent(module)}/${encodeURIComponent(key)}`, {
-        credentials: "same-origin",
-      });
+      pres = await fetch(payloadUrl(module, key, payloadParams), { credentials: "same-origin" });
     } catch {
       return "fail";
     }

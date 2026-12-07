@@ -16,6 +16,8 @@ export interface MockRow {
   dateLabel: string;
   state: State;
   id: string | null;
+  /** Tanda tambahan per baris (mis. `put` = pernah di-PUT ulang). */
+  extra: Record<string, unknown>;
 }
 
 export interface MockModuleConfig {
@@ -38,8 +40,16 @@ export interface MockResourceConfig {
   modules: Record<string, MockModuleConfig>;
   /** Nilai sel per kolom (urutan sama dengan `columns`). */
   cells: (row: MockRow, module: string) => (string | null)[];
-  /** Payload FHIR untuk pratinjau/autofill baris. */
-  payload: (row: MockRow, module: string) => Record<string, unknown>;
+  /** Payload FHIR untuk pratinjau/autofill baris (`params` = kueri rakitan, mis. performerDefault). */
+  payload: (row: MockRow, module: string, params: URLSearchParams) => Record<string, unknown>;
+  /** Key baris dari No. Pendaftaran (bawaan: prefix + nopen). */
+  keyOf?: (nopen: string, index: number, module: string) => string;
+  /** Sub-saringan `jenis=` (bawaan: diabaikan). */
+  jenisFilter?: (row: MockRow, module: string, jenis: string) => boolean;
+  /** Field baris tambahan (mis. reputDone). */
+  rowExtra?: (row: MockRow, module: string) => Partial<SyncRow> | undefined;
+  /** Rute tambahan modul (mis. reconcile/rebuild) — dicoba lebih dulu. */
+  routes?: (url: URL, method: string, init: RequestInit | undefined) => Promise<Response | null>;
   /** Field tambahan respons payload (mis. `destale`, `enriched`) — menimpa bawaan. */
   payloadExtra?: (row: MockRow, module: string) => Record<string, unknown> | undefined;
   /** Isi ringkas payload log riwayat. */
@@ -70,7 +80,10 @@ export const mockUuid = (n: number) =>
 
 const dateFmt = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric" });
 
-function buildRows({ prefix, count, offset }: MockModuleConfig): MockRow[] {
+function buildRows(
+  { prefix, count, offset }: MockModuleConfig,
+  keyOf?: (nopen: string, index: number) => string,
+): MockRow[] {
   const today = new Date();
   return Array.from({ length: count }, (_, i) => {
     const d = new Date(today);
@@ -79,13 +92,14 @@ function buildRows({ prefix, count, offset }: MockModuleConfig): MockRow[] {
     const nopen = `${yymmdd}${String(1000 + i).slice(-4)}`;
     const state = STATES[(i + offset) % STATES.length];
     return {
-      key: `${prefix}${nopen}`,
+      key: keyOf ? keyOf(nopen, i) : `${prefix}${nopen}`,
       nopen,
       index: i,
       patient: NAMES[(i + offset) % NAMES.length],
       dateLabel: dateFmt.format(d),
       state,
       id: state === "sent" ? mockUuid(i + offset * 100) : null,
+      extra: {},
     };
   });
 }
@@ -108,7 +122,10 @@ function count(rows: MockRow[]): SummaryCounts {
 /** Buat fungsi pemasang fetch tiruan untuk satu resource. */
 export function createSyncMock(cfg: MockResourceConfig): () => void {
   const DB: Record<string, { rows: MockRow[]; notes: Record<string, RowNote> }> = {};
-  for (const [mod, m] of Object.entries(cfg.modules)) DB[mod] = { rows: buildRows(m), notes: {} };
+  for (const [mod, m] of Object.entries(cfg.modules)) {
+    const keyOf = cfg.keyOf;
+    DB[mod] = { rows: buildRows(m, keyOf ? (n, i) => keyOf(n, i, mod) : undefined), notes: {} };
+  }
   const at = new Date().toISOString();
   for (const [mod, i, mark, note] of cfg.seedNotes ?? []) {
     const row = DB[mod]?.rows[i];
@@ -157,6 +174,7 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       waitingFor: r.state === "waiting" ? ["Encounter"] : undefined,
       satuSehatId: r.id,
       cells: columnsOf(mod).map((c, i) => ({ label: c.label, value: values[i] ?? null, type: c.type })) as SyncRow["cells"],
+      ...cfg.rowExtra?.(r, mod),
     };
   };
 
@@ -171,10 +189,16 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
     const searchBy = cfg.search?.by ?? "key";
     const from = sp.get("from")?.replace(/-/g, "").slice(2);
     const to = (sp.get("to") ?? sp.get("from"))?.replace(/-/g, "").slice(2);
+    const jenis = sp.get("jenis") ?? "";
 
     let rows = db.rows.filter((r) => {
       const d = r.nopen.slice(0, 6);
-      return (!from || d >= from) && (!to || d <= to) && (!key || r[searchBy].startsWith(key));
+      return (
+        (!from || d >= from) &&
+        (!to || d <= to) &&
+        (!key || r[searchBy].startsWith(key)) &&
+        (!jenis || !cfg.jenisFilter || cfg.jenisFilter(r, mod, jenis))
+      );
     });
     const notedRows = rows.filter((r) => db.notes[r.key]);
     if (excl) rows = rows.filter((r) => !db.notes[r.key]);
@@ -225,6 +249,9 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
     const method = (init?.method ?? "GET").toUpperCase();
     const p = url.pathname;
 
+    const custom = await cfg.routes?.(url, method, init);
+    if (custom) return custom;
+
     if (p === "/api/logs") {
       // Riwayat difilter per resource di klien; kirim log resource ini saja.
       if (url.searchParams.get("resourceType") && url.searchParams.get("resourceType") !== cfg.resourceType) return null;
@@ -263,7 +290,11 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       return json({
         resourceType: cfg.resourceType,
         enriched: row.state === "ready" ? ["subject"] : undefined,
-        payload: { resourceType: cfg.resourceType, ...(row.id ? { id: row.id } : {}), ...cfg.payload(row, mod) },
+        payload: {
+          resourceType: cfg.resourceType,
+          ...(row.id ? { id: row.id } : {}),
+          ...cfg.payload(row, mod, url.searchParams),
+        },
         ...cfg.payloadExtra?.(row, mod),
       });
     }
@@ -307,6 +338,7 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       }
       const id = row?.id ?? mockUuid(700 + postCount);
       if (row) {
+        if (method === "PUT") row.extra.put = true;
         row.state = "sent";
         row.id = id;
       }

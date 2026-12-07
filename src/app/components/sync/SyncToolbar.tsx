@@ -1,7 +1,7 @@
 "use client";
 
 import { useId } from "react";
-import { EyeOffIcon, RefreshCwIcon, StickyNoteIcon } from "lucide-react";
+import { EyeOffIcon, FilterIcon, LayersIcon, RefreshCwIcon, StickyNoteIcon } from "lucide-react";
 import { DateRangeFilter } from "@/app/components/common/DateRangeFilter";
 import { MARKS, MARK_META } from "@/app/components/common/MarkBadge";
 import { SCROLL_ROW } from "@/app/components/common/scroll-row";
@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import type { SyncExtension, SyncJenisOption } from "./extension";
 import { KeySearch } from "./KeySearch";
 
 const STATUS: { value: SyncFilter; label: string; hint: string }[] = [
@@ -25,6 +26,7 @@ const STATUS: { value: SyncFilter; label: string; hint: string }[] = [
 ];
 
 const ALL_NOTES = "semua";
+const ALL_JENIS = "semua";
 const NO_NOTES = "tanpa";
 
 /** Warna ikon tanda (selaras MarkBadge) — literal agar kelasnya terbangkitkan. */
@@ -53,6 +55,10 @@ interface SyncToolbarProps {
   busy: boolean;
   onChange: (patch: Partial<ListQuery>) => void;
   onRefresh: () => void;
+  /** Sub-saringan jenis (perluasan modul). */
+  jenis?: SyncExtension["jenis"];
+  /** Saringan tampilan milik jenis terpilih (mis. "Belum diperbaiki"). */
+  rowFilter?: NonNullable<SyncJenisOption["rowFilter"]> & { on: boolean; onChange: (on: boolean) => void };
 }
 
 /**
@@ -60,8 +66,9 @@ interface SyncToolbarProps {
  * catatan (semua · tanpa catatan · ada catatan · per tanda). Semua perubahan
  * kembali ke halaman 1.
  */
-export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }: SyncToolbarProps) {
+export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh, jenis, rowFilter }: SyncToolbarProps) {
   const noteLabelId = useId();
+  const jenisLabelId = useId();
   const summary = data?.summary;
   const noteCounts = data?.noteCounts;
   const hiddenCount = data?.hideNoted ? countForFilter(data.notedHidden, query.filter) : 0;
@@ -117,6 +124,63 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh }:
             ))}
           </ToggleGroup>
         </div>
+        {jenis && (
+          <div className="flex max-w-full min-w-0 items-center gap-2">
+            <span id={jenisLabelId} className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+              <LayersIcon aria-hidden className="size-3.5" />
+              {jenis.label}
+            </span>
+            <div className={cn(SCROLL_ROW, "-my-1 min-w-0 py-1")}>
+              <ToggleGroup
+                type="single"
+                variant="segmented"
+                size="sm"
+                value={query.jenis || ALL_JENIS}
+                onValueChange={(v) => v && set({ jenis: v === ALL_JENIS ? "" : v })}
+                aria-labelledby={jenisLabelId}
+                className="w-max"
+              >
+                {jenis.options.map((o) => {
+                  const Icon = o.icon;
+                  return (
+                    <ToggleGroupItem
+                      // "" berarti "tak terpilih" bagi Radix → semua jenis memakai penanda internal.
+                      key={o.value || ALL_JENIS}
+                      value={o.value || ALL_JENIS}
+                      aria-disabled={busy || undefined}
+                      title={o.hint}
+                      className="gap-1.5 px-2.5 aria-disabled:opacity-60"
+                    >
+                      {Icon && <Icon aria-hidden data-icon="inline-start" />}
+                      {o.label}
+                    </ToggleGroupItem>
+                  );
+                })}
+              </ToggleGroup>
+            </div>
+            {rowFilter && (
+              <ToggleGroup
+                type="multiple"
+                variant="segmented"
+                size="sm"
+                value={rowFilter.on ? ["on"] : []}
+                onValueChange={(v) => !busy && rowFilter.onChange(v.includes("on"))}
+                aria-label="Saringan tampilan"
+                className="shrink-0"
+              >
+                <ToggleGroupItem
+                  value="on"
+                  aria-disabled={busy || undefined}
+                  title={rowFilter.hint}
+                  className="gap-1.5 px-2.5 aria-disabled:opacity-60"
+                >
+                  <FilterIcon aria-hidden data-icon="inline-start" />
+                  {rowFilter.label}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            )}
+          </div>
+        )}
         <KeySearch
           label={searchLabel}
           value={query.key}

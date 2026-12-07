@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import type { PayloadResponse } from "@/app/lib/ihs/sync-client";
+import { payloadUrl, type PayloadResponse } from "@/app/lib/ihs/sync-client";
 
 export interface PayloadState {
   key: string | null;
@@ -15,8 +15,9 @@ export interface PayloadState {
 /**
  * Pratinjau payload FHIR satu baris (GET, read-only dari SIMGOS). Permintaan
  * lama dibatalkan saat membuka baris lain → isi dialog selalu sesuai kunci.
+ * `params` = kueri rakitan payload (mis. performer default), sama dengan kirim.
  */
-export function usePayload(module: string): PayloadState {
+export function usePayload(module: string, params = ""): PayloadState {
   const [key, setKey] = useState<string | null>(null);
   const [data, setData] = useState<PayloadResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -34,10 +35,10 @@ export function usePayload(module: string): PayloadState {
       setLoading(true);
       void (async () => {
         try {
-          const res = await fetch(
-            `/api/ihs/${encodeURIComponent(module)}/${encodeURIComponent(k)}`,
-            { credentials: "same-origin", signal: ctrl.signal },
-          );
+          const res = await fetch(payloadUrl(module, k, params), {
+            credentials: "same-origin",
+            signal: ctrl.signal,
+          });
           const json = await res.json();
           if (!res.ok) throw new Error(json?.error ?? "Gagal memuat payload");
           setData(json as PayloadResponse);
@@ -49,7 +50,7 @@ export function usePayload(module: string): PayloadState {
         }
       })();
     },
-    [module],
+    [module, params],
   );
 
   const close = useCallback(() => {

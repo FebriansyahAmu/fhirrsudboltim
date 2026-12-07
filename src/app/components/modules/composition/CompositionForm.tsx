@@ -21,6 +21,7 @@ import { DestaleSummary } from "@/app/components/sync/DestaleSummary";
 import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
 import { DateTimeField } from "@/app/components/modules/form/DateTimeField";
 import { FormField } from "@/app/components/modules/form/FormField";
+import { ID_INPUT, countErrors, patchError } from "@/app/components/modules/form/form-utils";
 import { FormSection } from "@/app/components/modules/form/FormSection";
 import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
 import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
@@ -55,14 +56,6 @@ import { EMPTY_SECTION, SectionsField } from "./SectionsField";
 
 const ENDPOINT = "/Composition";
 
-// Atribut untuk input ID/kode: jangan dikoreksi/dikapitalisasi otomatis.
-const ID_INPUT = {
-  autoComplete: "off",
-  autoCorrect: "off",
-  autoCapitalize: "off",
-  spellCheck: false,
-} as const;
-
 const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
 
 /**
@@ -95,34 +88,6 @@ const EXAMPLE_COMPOSITION = JSON.stringify(
 
 /** Contoh body PATCH — JSON Patch (RFC 6902), BUKAN resource Composition. */
 const EXAMPLE_PATCH = JSON.stringify([{ op: "replace", path: "/status", value: "amended" }], null, 2);
-const PATCH_OPS = ["add", "remove", "replace", "move", "copy", "test"];
-
-/** Galat JSON Patch yang mudah dipahami, atau null bila valid. */
-function patchError(parsed: unknown): string | null {
-  if (!Array.isArray(parsed) || parsed.length === 0) {
-    return "JSON Patch harus berupa array operasi, mis. [{ \"op\": \"replace\", \"path\": \"/status\", \"value\": \"amended\" }].";
-  }
-  for (const [i, op] of parsed.entries()) {
-    const n = i + 1;
-    if (!op || typeof op !== "object" || Array.isArray(op)) return `Operasi ke-${n} harus berupa objek.`;
-    const o = op as Record<string, unknown>;
-    if (typeof o.op !== "string" || !PATCH_OPS.includes(o.op)) {
-      return `Operasi ke-${n}: "op" harus salah satu dari ${PATCH_OPS.join(", ")}.`;
-    }
-    if (typeof o.path !== "string" || !o.path.startsWith("/")) return `Operasi ke-${n}: "path" harus diawali “/”, mis. /status.`;
-    if (["add", "replace", "test"].includes(o.op) && !("value" in o)) return `Operasi ke-${n}: "${o.op}" butuh "value".`;
-  }
-  return null;
-}
-
-/** Jumlah pesan galat (termasuk di dalam daftar bagian). */
-function countErrors(node: unknown): number {
-  if (!node || typeof node !== "object") return 0;
-  const o = node as Record<string, unknown>;
-  if (typeof o.message === "string" && typeof o.type === "string") return 1;
-  return Object.entries(o).reduce((n, [k, v]) => (k === "ref" ? n : n + countErrors(v)), 0);
-}
-
 // ─────────────────────────────────────────────
 // GET
 // ─────────────────────────────────────────────
