@@ -304,6 +304,7 @@ export function SyncPanel({
               : undefined
           }
           renderSentBadge={ext?.sentBadge}
+          requiredCells={ext?.requiredCells}
         />
 
         {data && (

@@ -198,7 +198,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
     name: "ServiceRequest",
     path: "/service-request",
     icon: ClipboardPlusIcon,
-    desc: "Permintaan pemeriksaan radiologi",
+    desc: "Permintaan lab, kontrol, EKG & rawat inap",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
     badge: "Active",

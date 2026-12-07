@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { BracesIcon, LayersIcon, PencilIcon, RotateCcwIcon, SearchXIcon, StickyNoteIcon } from "lucide-react";
+import { BracesIcon, LayersIcon, PencilIcon, RotateCcwIcon, SearchXIcon, StickyNoteIcon, TriangleAlertIcon } from "lucide-react";
 import { CopyButton } from "@/app/components/common/CopyButton";
 import { MARK_META, MarkBadge, isMark, type Mark } from "@/app/components/common/MarkBadge";
 import { StatusBadge, type SyncStatus } from "@/app/components/common/StatusBadge";
@@ -84,6 +84,8 @@ interface SyncTableProps {
   renderRowAction?: (row: SyncRow) => ReactNode;
   /** Lencana tambahan untuk baris terkirim. */
   renderSentBadge?: (row: SyncRow) => ReactNode;
+  /** Sel wajib per label kolom → chip "Kosong" pada baris belum terkirim. */
+  requiredCells?: Readonly<Record<string, string>>;
 }
 
 export function SyncTable({
@@ -100,6 +102,7 @@ export function SyncTable({
   onOpenNote,
   renderRowAction,
   renderSentBadge,
+  requiredCells,
 }: SyncTableProps) {
   if (error && !data) {
     return (
@@ -198,7 +201,7 @@ export function SyncTable({
                 </TableHead>
                 {r.cells.map((cell, i) => (
                   <TableCell key={i} data-label={cell.label} className={cn("py-2", STACK.cell)}>
-                    <CellValue cell={cell} />
+                    <CellValue cell={cell} required={r.sent ? undefined : requiredCells?.[cell.label]} />
                   </TableCell>
                 ))}
                 <TableCell data-label="Status kirim" className={cn("py-2", STACK.cell, STACK.status)}>
@@ -273,8 +276,18 @@ function KeyCell({ row }: { row: SyncRow }) {
   );
 }
 
-function CellValue({ cell }: { cell: SyncCell }) {
+function CellValue({ cell, required }: { cell: SyncCell; required?: string }) {
   if (cell.value == null || cell.value === "") {
+    if (required) {
+      // Sel wajib kosong → kiriman akan ditolak; ikon + teks + warna (bukan warna saja).
+      return (
+        <Badge variant="outline" className="border-current/20 bg-warning-muted text-warning">
+          <TriangleAlertIcon aria-hidden data-icon="inline-start" />
+          Kosong
+          <span className="sr-only">: {required}</span>
+        </Badge>
+      );
+    }
     return <span className="text-muted-foreground">—</span>;
   }
   // Kode status & kelas kunjungan (Encounter) → chip berikon berlabel Indonesia.
