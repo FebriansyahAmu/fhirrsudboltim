@@ -33,6 +33,8 @@ export interface SyncToolsProps {
   apply: (resp: SyncListResponse) => void;
   /** Status per baris di tabel (mis. PUT ulang berjalan). */
   setRowStates: Dispatch<SetStateAction<Record<string, RowRunState>>>;
+  /** Buka dialog Payload satu baris (mis. dari daftar tinjauan alat). */
+  openPayload: (key: string) => void;
 }
 
 /** Aksi tambahan per baris, di samping tombol Payload. */
@@ -61,4 +63,9 @@ export interface SyncExtension {
   RowAction?: ComponentType<SyncRowActionProps>;
   /** Lencana tambahan di kolom status untuk baris terkirim. */
   sentBadge?: (row: SyncRow) => ReactNode;
+  /**
+   * Dialog Payload baris terkirim menawarkan "Gunakan untuk PUT": form Kirim
+   * manual beralih ke PUT dengan `id` Satu Sehat di body.
+   */
+  putAutofill?: boolean;
 }

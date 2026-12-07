@@ -16,7 +16,10 @@ export type SyncCellType =
   | "date"
   | "datetime"
   | "code"
+  /** Status Encounter (kode FHIR) — klien menampilkannya sebagai chip berlabel. */
   | "status"
+  /** Kelas kunjungan Encounter (kode v3-ActCode) — klien menampilkannya sebagai chip. */
+  | "class"
   /** Tanggal dari awalan YYMMDD (mis. No. Pendaftaran "2612051006" → 05 Des 2026). */
   | "yymmdd";
 
@@ -212,7 +215,7 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
       // Skalar ringan diekstrak server-side dari kolom JSON (bukan blob penuh).
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
       { col: "status", label: "Status", type: "status" },
-      { col: "class", label: "Kelas", type: "code", jsonPath: "$.code" },
+      { col: "class", label: "Kelas", type: "class", jsonPath: "$.code" },
       { col: "period", label: "Mulai", type: "datetime", jsonPath: "$.start" },
       { col: "sendDate", label: "Diproses", type: "date" },
     ],

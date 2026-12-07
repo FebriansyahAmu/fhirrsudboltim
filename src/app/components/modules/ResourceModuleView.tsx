@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import {
   DatabaseIcon,
   FlaskConicalIcon,
@@ -71,6 +71,11 @@ export interface ResourceModuleViewProps<P> {
   /** Sumber tabel SIMGOS; lebih dari satu → pemilih jenis di panel sinkron. */
   kinds: readonly SyncKind[];
   Form: ComponentType<ResourceFormProps<P>>;
+  /**
+   * Bagian tambahan di atas panel sinkron (mis. Rawat inap tanpa Encounter).
+   * `reloadSync` memuat ulang panel setelah bagian itu mengubah data.
+   */
+  syncBefore?: (ctx: { reloadSync: () => void }) => ReactNode;
 }
 
 /**
@@ -87,13 +92,16 @@ export function ResourceModuleView<P>({
   methodInfo,
   kinds,
   Form,
+  syncBefore,
 }: ResourceModuleViewProps<P>) {
   const [tab, setTab] = useState<TabKey>("sinkron");
   const [method, setMethod] = useState<HttpMethod>(methods[0]);
   const [autofillRaw, setAutofillRaw] = useState<AutofillRaw>(null);
   // Baris staging asal autofill (module+key) → diteruskan sebagai query POST
   // agar server menulis-balik id/subject/encounter ke baris yang tepat.
-  const [source, setSource] = useState<{ module: string; key: string } | null>(null);
+  const [source, setSource] = useState<{ module: string; key: string; method: "POST" | "PUT" } | null>(null);
+  const [syncSignal, setSyncSignal] = useState(0);
+  const reloadSync = useCallback(() => setSyncSignal((n) => n + 1), []);
   const [unsent, setUnsent] = useState<number | null>(null);
   const [logKey, setLogKey] = useState(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -108,12 +116,13 @@ export function ResourceModuleView<P>({
     resetResponse();
   };
 
-  // "Gunakan di form" → tab Kirim manual, POST + JSON mentah, fokus ke judul form.
+  // "Gunakan di form" → tab Kirim manual, POST (atau PUT untuk baris terkirim)
+  // + JSON mentah, fokus ke judul form.
   const handleUsePayload = useCallback(
-    (payload: unknown, { module, key, destale }: PayloadSource) => {
-      setMethod("POST");
+    (payload: unknown, { module, key, destale, method: m = "POST" }: PayloadSource) => {
+      setMethod(m);
       resetResponse();
-      setSource({ module, key });
+      setSource({ module, key, method: m });
       setAutofillRaw({ json: JSON.stringify(payload, null, 2), nonce: Date.now(), destale: destale ?? null });
       focusOnSwitch.current = true;
       setTab("manual");
@@ -204,12 +213,14 @@ export function ResourceModuleView<P>({
         </div>
 
         {/* forceMount: state tiap tab (saringan, isian form, respons) tetap saat berpindah. */}
-        <TabsContent value="sinkron" forceMount className="data-[state=inactive]:hidden">
+        <TabsContent value="sinkron" forceMount className="space-y-4 data-[state=inactive]:hidden">
+          {syncBefore?.({ reloadSync })}
           <SyncKindPanel
             resourceType={resourceType}
             kinds={kinds}
             onUsePayload={handleUsePayload}
             onSummary={handleSummary}
+            reloadSignal={syncSignal}
           />
         </TabsContent>
 
@@ -226,11 +237,12 @@ export function ResourceModuleView<P>({
                   {info.desc && <CardDescription className="text-pretty">{info.desc}</CardDescription>}
                 </div>
                 <ApiMethodTabs methods={methods} activeMethod={method} onChange={changeMethod} />
-                {source && method === "POST" && (
+                {source && method === source.method && (
                   <div className="flex w-fit max-w-full items-center gap-1 rounded-md bg-accent py-0.5 pr-0.5 pl-2 text-xs text-accent-foreground">
                     <DatabaseIcon aria-hidden className="size-3.5 shrink-0" />
                     <span className="truncate">
-                      Dari SIMGOS: <span className="font-mono">{source.module}</span> #{source.key}
+                      {source.method === "PUT" ? "PUT dari SIMGOS" : "Dari SIMGOS"}:{" "}
+                      <span className="font-mono">{source.module}</span> #{source.key}
                     </span>
                     <Button
                       variant="ghost"

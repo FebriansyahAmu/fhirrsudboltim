@@ -15,7 +15,7 @@
 // non-null PERTAMA yang menang (mis. Observation: valueQuantity →
 // valueCodeableConcept → valueString → valueInteger).
 //
-// 🔒 Hanya SELECT (lewat simgosQuery). TIDAK menulis apa pun ke SIMGOS.
+// KEAMANAN: hanya SELECT (lewat simgosQuery). TIDAK menulis apa pun ke SIMGOS.
 // ─────────────────────────────────────────────────────────────
 
 import { simgosQuery } from "@/app/lib/db/simgos";
@@ -54,8 +54,7 @@ interface DetailResourceSpec {
   resourceType: string; // FHIR
   table: string; // tabel staging
   linkCol: string; // kolom penghubung ke encounter (nopen)
-  icon: string; // emoji
-  accent: string; // token warna (lihat UI ACCENT)
+  icon: string; // kunci ikon Lucide (kebab-case), dipetakan ke komponen di klien
   orderCol: string; // ORDER BY (kolom yang pasti ada)
   primary: DetailField; // baris utama item
   meta: DetailField[]; // chip sekunder
@@ -83,8 +82,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Condition",
     table: "condition",
     linkCol: "nopen",
-    icon: "🩺",
-    accent: "rose",
+    icon: "stethoscope",
     orderCol: "refId",
     primary: { label: "Diagnosis", from: codeDisplay },
     meta: [
@@ -104,8 +102,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "ClinicalImpression",
     table: "clinical_impression_diagnosa",
     linkCol: "nopen",
-    icon: "🧠",
-    accent: "pink",
+    icon: "brain",
     orderCol: "refId",
     primary: {
       label: "Kesan",
@@ -124,8 +121,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "ClinicalImpression",
     table: "clinical_impression_anamnesis",
     linkCol: "nopen",
-    icon: "💬",
-    accent: "pink",
+    icon: "message-square-text",
     orderCol: "refId",
     primary: {
       label: "Anamnesis",
@@ -144,8 +140,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Condition",
     table: "condition_anamnesis",
     linkCol: "nopen",
-    icon: "🗒️",
-    accent: "rose",
+    icon: "notebook-pen",
     orderCol: "refId",
     primary: { label: "Kondisi", from: codeDisplay },
     meta: [
@@ -161,8 +156,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Condition",
     table: "condition_riwayat_penyakit_dahulu",
     linkCol: "nopen",
-    icon: "📜",
-    accent: "rose",
+    icon: "history",
     orderCol: "refId",
     primary: { label: "Kondisi", from: codeDisplay },
     meta: [
@@ -182,8 +176,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Condition",
     table: "condition_hasil_pa",
     linkCol: "nopen",
-    icon: "🔬",
-    accent: "pink",
+    icon: "microscope",
     orderCol: "refId",
     primary: { label: "Kondisi", from: codeDisplay },
     meta: [
@@ -203,8 +196,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "AllergyIntolerance",
     table: "allergy_intolerance",
     linkCol: "nopen",
-    icon: "⚠️",
-    accent: "orange",
+    icon: "shield-alert",
     orderCol: "refId",
     primary: { label: "Alergen", from: codeDisplay },
     meta: [
@@ -231,8 +223,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Observation",
     table: "observation",
     linkCol: "nopen",
-    icon: "📈",
-    accent: "sky",
+    icon: "activity",
     orderCol: "refId",
     primary: { label: "Pemeriksaan", from: codeDisplay },
     meta: [
@@ -254,8 +245,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Observation",
     table: "observation_faktor_risiko",
     linkCol: "nopen",
-    icon: "⚡",
-    accent: "sky",
+    icon: "triangle-alert",
     orderCol: "refId",
     primary: { label: "Faktor risiko", from: codeDisplay },
     meta: [
@@ -278,8 +268,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Observation",
     table: "observation_metode_penilaian_nyeri",
     linkCol: "nopen",
-    icon: "📏",
-    accent: "cyan",
+    icon: "ruler",
     orderCol: "refId",
     primary: { label: "Metode", from: codeDisplay },
     meta: [
@@ -303,8 +292,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Observation",
     table: "observation_penilaian_nyeri",
     linkCol: "nopen",
-    icon: "😖",
-    accent: "cyan",
+    icon: "frown",
     orderCol: "refId",
     primary: { label: "Penilaian", from: codeDisplay },
     meta: [
@@ -328,8 +316,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Observation",
     table: "observation_nutrisi",
     linkCol: "nopen",
-    icon: "🥗",
-    accent: "teal",
+    icon: "apple",
     orderCol: "refId",
     primary: { label: "Pengukuran", from: codeDisplay },
     meta: [
@@ -351,8 +338,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Observation",
     table: "observation_anamnesis_riwayat_lainnya",
     linkCol: "nopen",
-    icon: "🗣️",
-    accent: "sky",
+    icon: "messages-square",
     orderCol: "refId",
     primary: { label: "Riwayat", from: codeDisplay },
     meta: [
@@ -375,8 +361,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Observation",
     table: "observation_pemeriksaan_ekg",
     linkCol: "nopen",
-    icon: "🫀",
-    accent: "cyan",
+    icon: "heart-pulse",
     orderCol: "refId",
     primary: { label: "Pemeriksaan", from: codeDisplay },
     meta: [
@@ -401,8 +386,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Procedure",
     table: "procedure",
     linkCol: "nopen",
-    icon: "🛠️",
-    accent: "violet",
+    icon: "syringe",
     orderCol: "refId",
     primary: { label: "Tindakan", from: codeDisplay },
     meta: [
@@ -422,8 +406,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "MedicationRequest",
     table: "medication_request",
     linkCol: "nopen",
-    icon: "💊",
-    accent: "amber",
+    icon: "pill",
     orderCol: "refId",
     primary: { label: "Obat", from: [{ col: "medicationReference", path: "$.display" }] },
     meta: [
@@ -439,8 +422,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "MedicationDispense",
     table: "medication_dispanse",
     linkCol: "nopen",
-    icon: "📦",
-    accent: "orange",
+    icon: "package",
     orderCol: "refId",
     primary: { label: "Obat", from: [{ col: "medicationReference", path: "$.display" }] },
     meta: [
@@ -459,8 +441,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "MedicationStatement",
     table: "medication_statement",
     linkCol: "nopen",
-    icon: "🗒️",
-    accent: "orange",
+    icon: "clipboard-list",
     orderCol: "refId",
     primary: { label: "Obat", from: [{ col: "medicationReference", path: "$.display" }] },
     meta: [
@@ -478,8 +459,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "ServiceRequest",
     table: "service_request",
     linkCol: "nopen",
-    icon: "📋",
-    accent: "cyan",
+    icon: "clipboard-pen",
     orderCol: "refId",
     primary: { label: "Layanan", from: [code("$.text"), code("$.coding[0].display")] },
     meta: [
@@ -495,8 +475,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "ServiceRequest",
     table: "service_request_jadwal_kontrol",
     linkCol: "nopen",
-    icon: "📅",
-    accent: "blue",
+    icon: "calendar-clock",
     orderCol: "refId",
     primary: { label: "Layanan", from: [code("$.coding[0].display"), code("$.text")] },
     meta: [
@@ -512,8 +491,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "ServiceRequest",
     table: "service_request_perencana_rawat_inap",
     linkCol: "nopen",
-    icon: "🏨",
-    accent: "indigo",
+    icon: "bed-double",
     orderCol: "refId",
     primary: { label: "Layanan", from: [code("$.text"), code("$.coding[0].display")] },
     meta: [
@@ -534,8 +512,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Specimen",
     table: "specimen",
     linkCol: "nopen",
-    icon: "🧪",
-    accent: "teal",
+    icon: "test-tube",
     orderCol: "refId",
     primary: {
       label: "Spesimen",
@@ -555,8 +532,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "ImagingStudy",
     table: "imaging_study",
     linkCol: "nopen",
-    icon: "🩻",
-    accent: "indigo",
+    icon: "scan",
     orderCol: "refId",
     primary: { label: "Ref", from: [{ col: "refId" }], type: "code" },
     meta: [],
@@ -570,8 +546,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "CarePlan",
     table: "care_plan",
     linkCol: "nopen",
-    icon: "🗓️",
-    accent: "emerald",
+    icon: "calendar-check",
     orderCol: "refId",
     primary: { label: "Rencana", from: [{ col: "title" }, { col: "description" }] },
     meta: [
@@ -587,8 +562,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "CarePlan",
     table: "care_plan_jadwal_kontrol",
     linkCol: "nopen",
-    icon: "📆",
-    accent: "lime",
+    icon: "calendar-days",
     orderCol: "refId",
     primary: { label: "Rencana", from: [{ col: "title" }, { col: "description" }] },
     meta: [
@@ -605,8 +579,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Composition",
     table: "composition",
     linkCol: "nopen",
-    icon: "📄",
-    accent: "blue",
+    icon: "file-text",
     orderCol: "refId",
     primary: {
       label: "Judul",
@@ -625,8 +598,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "Composition",
     table: "composition_resume",
     linkCol: "nopen",
-    icon: "📃",
-    accent: "indigo",
+    icon: "file-check",
     orderCol: "nopen",
     primary: {
       label: "Judul",
@@ -645,8 +617,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "QuestionnaireResponse",
     table: "questionnaire_response",
     linkCol: "nopen",
-    icon: "📝",
-    accent: "violet",
+    icon: "list-checks",
     orderCol: "refId",
     primary: { label: "Kuesioner", from: [{ col: "questionnaire" }], type: "code" },
     meta: [
@@ -661,8 +632,7 @@ const RESOURCES: DetailResourceSpec[] = [
     resourceType: "DiagnosticReport",
     table: "diagnostic_report",
     linkCol: "nopen",
-    icon: "🧾",
-    accent: "fuchsia",
+    icon: "file-chart-column",
     orderCol: "refId",
     primary: { label: "Pemeriksaan", from: codeDisplay },
     meta: [
@@ -698,6 +668,22 @@ function fmtDateTime(raw: unknown): string | null {
   }
 }
 
+/** Waktu ber-offset (period Encounter) → jam dinding WITA, mis. "05 Des 2026, 08.10". */
+const headTimeFmt = new Intl.DateTimeFormat("id-ID", {
+  timeZone: "Asia/Makassar",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+function fmtHeadTime(raw: unknown): string | null {
+  const s = pick(raw);
+  if (s == null) return null;
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? s : headTimeFmt.format(t);
+}
+
 // ── Tipe hasil ──────────────────────────────────────────────
 export interface DetailMeta {
   label: string;
@@ -715,8 +701,8 @@ export interface DetailGroup {
   label: string;
   family: string;
   resourceType: string;
+  /** Kunci ikon Lucide (kebab-case), mis. "stethoscope". */
   icon: string;
-  accent: string;
   total: number;
   sent: number;
   truncated: boolean;
@@ -824,7 +810,6 @@ async function fetchGroup(
     family: spec.family,
     resourceType: spec.resourceType,
     icon: spec.icon,
-    accent: spec.accent,
     total: sliced.length,
     sent,
     truncated,
@@ -873,8 +858,8 @@ async function fetchHead(refId: string): Promise<EncounterHead> {
     status: pick(r.status),
     className: pick(r.classDisplay),
     classCode: pick(r.classCode),
-    start: fmtDateTime(r.periodStart),
-    end: fmtDateTime(r.periodEnd),
+    start: fmtHeadTime(r.periodStart),
+    end: fmtHeadTime(r.periodEnd),
     patient: pick(r.patient),
     patientRef: pick(r.patientRef),
   };
@@ -882,7 +867,7 @@ async function fetchHead(refId: string): Promise<EncounterHead> {
 
 /**
  * Ambil detail satu encounter: header + seluruh resource klinis anak.
- * 🔒 Read-only. Semua kueri paralel & memakai indeks `nopen`.
+ * Read-only. Semua kueri paralel & memakai indeks `nopen`.
  */
 export async function getEncounterDetail(
   refId: string,

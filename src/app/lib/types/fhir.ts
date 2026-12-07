@@ -867,6 +867,19 @@ export interface EncounterParticipant {
 export interface EncounterLocation {
   /** Referensi ke resource Location */
   location: FhirReference;
+  /** Ekstensi Satu Sehat, mis. ServiceClass (kelas layanan + penanda kelas). */
+  extension?: {
+    url: string;
+    extension?: { url: string; valueCodeableConcept?: FhirCodeableConcept }[];
+  }[];
+  period?: FhirPeriod;
+}
+
+/** Diagnosis kunjungan: Condition + peran (diagnosis-role) + peringkat. */
+export interface EncounterDiagnosis {
+  condition: FhirReference;
+  use?: FhirCodeableConcept;
+  rank?: number;
 }
 
 /**
@@ -899,6 +912,8 @@ export interface EncounterPayload {
   location?: EncounterLocation[];
   /** Riwayat perubahan status kunjungan */
   statusHistory?: EncounterStatusHistory[];
+  /** Diagnosis kunjungan — wajib bila status finished (Rule 10457) */
+  diagnosis?: EncounterDiagnosis[];
   /** Fasilitas kesehatan penyelenggara — menggunakan Org_id */
   serviceProvider?: FhirReference;
 }

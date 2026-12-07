@@ -58,6 +58,10 @@ export interface MockResourceConfig {
   getQuery: string;
   /** Galat validasi Satu Sehat tiruan untuk kiriman yang gagal. */
   failure: { text: string; expression: string };
+  /** Resource prasyarat (label "Menunggu …"); bawaan "Encounter". */
+  dependsOnLabel?: string;
+  /** Awalan tautan Rincian per baris (`${detailBase}/${key}`), seperti registry. */
+  detailBase?: string;
   /** Catatan awal: [modul, indeks baris, tanda, isi]. */
   seedNotes?: [string, number, string, string][];
 }
@@ -171,7 +175,7 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       ready: r.state === "ready",
       attempted: r.state === "attempted",
       waitingRef: r.state === "waiting",
-      waitingFor: r.state === "waiting" ? ["Encounter"] : undefined,
+      waitingFor: r.state === "waiting" ? [cfg.dependsOnLabel ?? "Encounter"] : undefined,
       satuSehatId: r.id,
       cells: columnsOf(mod).map((c, i) => ({ label: c.label, value: values[i] ?? null, type: c.type })) as SyncRow["cells"],
       ...cfg.rowExtra?.(r, mod),
@@ -227,8 +231,9 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       totalRows: shown.length,
       totalPages: Math.max(1, Math.ceil(shown.length / PAGE)),
       rows: shown.slice((page - 1) * PAGE, page * PAGE).map((r) => toRow(r, mod)),
-      dependsOnLabel: "Encounter",
-      dependsOnLabels: ["Encounter"],
+      dependsOnLabel: cfg.dependsOnLabel ?? "Encounter",
+      dependsOnLabels: [cfg.dependsOnLabel ?? "Encounter"],
+      detailBase: cfg.detailBase ?? null,
       notes: db.notes,
       noteCounts: {
         total: allNotes.length,

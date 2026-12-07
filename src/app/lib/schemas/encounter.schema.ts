@@ -1,57 +1,23 @@
 /**
  * lib/schemas/encounter.schema.ts
  *
- * Yup validation schema untuk form Encounter.
- * Pola konsisten dengan schema modul lain di codebase ini.
- *
- * Struktur payload Encounter Satu Sehat:
- *   - identifier  : nomor encounter lokal fasilitas
- *   - status      : status lifecycle encounter
- *   - class       : kelas kunjungan (AMB, IMP, EMER, dll.)
- *   - subject     : referensi Patient
- *   - participant : array praktisi — form hanya izinkan 1 (bisa Raw JSON untuk lebih)
- *   - period      : waktu mulai dan opsional waktu selesai
- *   - location    : lokasi pelayanan (1 lokasi dari form)
- *   - statusHistory : di-generate otomatis dari status + period di buildPayload
- *   - serviceProvider : Organization (Org_id dari env, tidak diinput user)
- *
+ * Validasi form Encounter (Kirim manual).
  * Referensi FHIR: https://www.hl7.org/fhir/encounter.html
+ * Contoh payload: Postman "00. FHIR Resource - Contoh Penggunaan" →
+ *   Resource → Encounter (statusHistory arrived → in-progress → finished).
+ *
+ * Waktu berupa jam dinding WITA ("YYYY-MM-DDTHH:mm"), diubah ke dateTime
+ * ber-offset saat payload dirakit (lihat lib/datetime-wita.ts).
  */
 
 import * as Yup from "yup";
+import { parseWallClock } from "@/app/lib/datetime-wita";
 
-// ─────────────────────────────────────────────
-// Regex constants
-// ─────────────────────────────────────────────
-
-/** UUID v4 — untuk ID resource FHIR */
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Nomor identifier lokal — alphanumeric, strip, underscore */
-const LOCAL_ID_REGEX = /^[a-zA-Z0-9\-_]{1,50}$/;
-
-// ─────────────────────────────────────────────
-// Helper: UUID opsional
-// ─────────────────────────────────────────────
-
-const optionalUuid = (label: string) =>
-  Yup.string()
-    .optional()
-    .default(undefined)
-    .test(
-      `uuid-if-present-${label}`,
-      `${label} harus dalam format UUID`,
-      (value) => {
-        if (!value) return true;
-        return UUID_REGEX.test(value);
-      },
-    )
-    .trim();
-
-// ─────────────────────────────────────────────
-// Nilai enum
-// ─────────────────────────────────────────────
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** ID IHS (Patient / Practitioner): huruf, angka, strip. */
+const IHS_ID_REGEX = /^[A-Za-z0-9-]{1,64}$/;
+/** Nomor kunjungan lokal: huruf, angka, strip, garis bawah. */
+const LOCAL_ID_REGEX = /^[A-Za-z0-9_-]{1,50}$/;
 
 export const ENCOUNTER_STATUS_VALUES = [
   "planned",
@@ -63,161 +29,186 @@ export const ENCOUNTER_STATUS_VALUES = [
   "cancelled",
   "entered-in-error",
 ] as const;
-
 export type EncounterStatusValue = (typeof ENCOUNTER_STATUS_VALUES)[number];
 
-/**
- * Kelas kunjungan dari CodeSystem v3-ActCode.
- * AMB = rawat jalan, IMP = rawat inap, EMER = IGD, VR = telemedicine, HH = home care
- */
-export const ENCOUNTER_CLASS_CODES = ["AMB", "IMP", "EMER", "VR", "HH"] as const;
+/** AMB rawat jalan, IMP rawat inap, EMER IGD, VR virtual, HH kunjungan rumah (v3-ActCode). */
+export const ENCOUNTER_CLASS_CODES = ["AMB", "EMER", "IMP", "VR", "HH"] as const;
 export type EncounterClassCode = (typeof ENCOUNTER_CLASS_CODES)[number];
 
-export const ENCOUNTER_CLASS_DISPLAY: Record<EncounterClassCode, string> = {
-  AMB: "ambulatory",
-  IMP: "inpatient encounter",
-  EMER: "emergency",
-  VR: "virtual",
-  HH: "home health",
-};
-
-/**
- * Tipe partisipasi praktisi dari CodeSystem v3-ParticipationType.
- */
-export const PARTICIPANT_TYPE_CODES = ["ATND", "CON", "PPRF", "PART", "SPRF"] as const;
+/** Peran praktisi (v3-ParticipationType). */
+export const PARTICIPANT_TYPE_CODES = ["ATND", "PPRF", "SPRF", "CON", "PART"] as const;
 export type ParticipantTypeCode = (typeof PARTICIPANT_TYPE_CODES)[number];
 
-export const PARTICIPANT_TYPE_DISPLAY: Record<ParticipantTypeCode, string> = {
-  ATND: "attender",
-  CON: "consultant",
-  PPRF: "primary performer",
-  PART: "participant",
-  SPRF: "secondary performer",
-};
+/** Peran diagnosis (diagnosis-role). */
+export const DIAGNOSIS_ROLE_CODES = ["DD", "AD", "CC", "CM"] as const;
+export type DiagnosisRoleCode = (typeof DIAGNOSIS_ROLE_CODES)[number];
+
+/** Kelas layanan lokasi (locationServiceClass-Inpatient / -Outpatient). */
+export const SERVICE_CLASS_CODES = ["1", "2", "3", "vip", "vvip", "reguler", "eksekutif"] as const;
+export type ServiceClassCode = (typeof SERVICE_CLASS_CODES)[number];
+
+/** Penanda perubahan kelas (locationUpgradeClass). */
+export const UPGRADE_CLASS_CODES = ["kelas-tetap", "naik-kelas", "turun-kelas", "titip-rawat"] as const;
+export type UpgradeClassCode = (typeof UPGRADE_CLASS_CODES)[number];
+
+/** Status yang memakai waktu kedua (mulai dilayani / triase / izin keluar). */
+export const SECOND_TIME_STATUSES: readonly EncounterStatusValue[] = ["triaged", "in-progress", "onleave", "finished"];
+/** Status yang punya waktu selesai lewat sakelar (Selesai selalu wajib). */
+export const needsSecondTime = (s: string | undefined) => SECOND_TIME_STATUSES.includes(s as EncounterStatusValue);
+
+const wallClock = (label: string) =>
+  Yup.string()
+    .default("")
+    .test("wall-clock", `${label} tidak valid`, (v) => parseWallClock(v) !== null);
+
+/** Format jam dinding sama panjang → urutan string = urutan waktu. */
+const notBefore = (v: string | undefined, other: unknown) =>
+  !v || typeof other !== "string" || !parseWallClock(other) || v >= other;
+
+const ihsId = (label: string) =>
+  Yup.string()
+    .trim()
+    .required(`ID ${label} wajib diisi`)
+    .matches(IHS_ID_REGEX, `ID ${label} hanya huruf, angka, dan strip`);
+
+const diagnosisItem = Yup.object({
+  conditionId: Yup.string()
+    .trim()
+    .required("ID Condition wajib diisi")
+    .matches(UUID_REGEX, "ID Condition harus UUID (36 karakter)"),
+  conditionDisplay: Yup.string().trim().default("").max(300, "Maksimal 300 karakter"),
+  role: Yup.string()
+    .oneOf(DIAGNOSIS_ROLE_CODES as unknown as string[], "Pilih peran diagnosis")
+    .required("Pilih peran diagnosis"),
+});
 
 // ─────────────────────────────────────────────
-// Schema: POST / PUT / PATCH
+// POST / PUT
 // ─────────────────────────────────────────────
 
 export const encounterFormSchema = Yup.object({
-  // ── Identifikasi resource (hanya untuk PUT/PATCH) ──
-  encounterId: optionalUuid("Encounter ID"),
+  encounterId: Yup.string()
+    .trim()
+    .default("")
+    .test("uuid", "ID Encounter harus UUID (36 karakter)", (v) => !v || UUID_REGEX.test(v)),
 
-  // ── Identifier lokal fasilitas ──
-  identifierValue: Yup.string()
-    .required("Nomor identifier wajib diisi")
-    .matches(
-      LOCAL_ID_REGEX,
-      "Identifier hanya boleh huruf, angka, strip, atau underscore (maks. 50 karakter)",
-    )
-    .trim(),
-
-  // ── Status encounter ──
-  status: Yup.string()
-    .oneOf(ENCOUNTER_STATUS_VALUES, "Status tidak valid")
-    .required("Status wajib dipilih"),
-
-  // ── Kelas kunjungan ──
   classCode: Yup.string()
-    .oneOf(ENCOUNTER_CLASS_CODES, "Kelas kunjungan tidak valid")
-    .required("Kelas kunjungan wajib dipilih"),
+    .oneOf(ENCOUNTER_CLASS_CODES as unknown as string[], "Pilih kelas kunjungan")
+    .required("Pilih kelas kunjungan"),
+  status: Yup.string()
+    .oneOf(ENCOUNTER_STATUS_VALUES as unknown as string[], "Pilih status")
+    .required("Pilih status"),
+  identifierValue: Yup.string()
+    .trim()
+    .required("No. kunjungan wajib diisi")
+    .matches(LOCAL_ID_REGEX, "Hanya huruf, angka, strip, atau garis bawah (maks. 50)"),
 
-  // ── Referensi pasien ──
-  patientId: Yup.string()
-    .required("Patient ID wajib diisi")
-    .trim(),
-
-  patientDisplay: Yup.string()
-    .required("Nama pasien wajib diisi")
-    .max(200, "Nama pasien maksimal 200 karakter")
-    .trim(),
-
-  // ── Participant (satu dokter/praktisi) ──
-  participantTypeCode: Yup.string()
-    .oneOf(PARTICIPANT_TYPE_CODES, "Tipe partisipasi tidak valid")
-    .required("Tipe partisipasi wajib dipilih"),
-
-  practitionerId: Yup.string()
-    .required("Practitioner ID wajib diisi")
-    .trim(),
-
-  practitionerDisplay: Yup.string()
-    .required("Nama praktisi wajib diisi")
-    .max(200, "Nama praktisi maksimal 200 karakter")
-    .trim(),
-
-  // ── Periode kunjungan ──
-  periodStart: Yup.string()
-    .required("Tanggal mulai wajib diisi")
-    .test("is-valid-datetime", "Format tanggal tidak valid", (value) => {
-      if (!value) return false;
-      return !isNaN(new Date(value).getTime());
+  arrivedAt: wallClock("Waktu tiba").required("Waktu tiba wajib diisi"),
+  inProgressAt: Yup.string()
+    .default("")
+    .when("status", {
+      is: needsSecondTime,
+      then: () =>
+        wallClock("Waktu ini")
+          .required("Waktu ini wajib diisi")
+          .test("after-arrived", "Tidak boleh sebelum waktu tiba", function (v) {
+            return notBefore(v, this.parent.arrivedAt);
+          }),
+    }),
+  endSet: Yup.boolean().default(false),
+  finishedAt: Yup.string()
+    .default("")
+    .when(["status", "endSet"], {
+      is: (status: string, endSet: boolean) => status === "finished" || endSet,
+      then: () =>
+        wallClock("Waktu selesai")
+          .required("Waktu selesai wajib diisi")
+          .test("after-start", "Tidak boleh sebelum waktu sebelumnya", function (v) {
+            const p = this.parent as { status: string; arrivedAt: string; inProgressAt: string };
+            return notBefore(v, p.arrivedAt) && (!needsSecondTime(p.status) || notBefore(v, p.inProgressAt));
+          }),
     }),
 
-  periodEnd: Yup.string()
-    .optional()
-    .default(undefined)
-    .test("valid-date-if-present", "Format tanggal tidak valid", (value) => {
-      if (!value) return true;
-      return !isNaN(new Date(value).getTime());
-    })
-    .test(
-      "end-after-start",
-      "Tanggal selesai tidak boleh sebelum tanggal mulai",
-      function (endValue) {
-        const { periodStart } = this.parent as { periodStart: string };
-        if (!endValue || !periodStart) return true;
-        return new Date(endValue) >= new Date(periodStart);
-      },
-    ),
+  patientId: ihsId("pasien"),
+  patientDisplay: Yup.string().trim().default("").max(200, "Nama pasien maksimal 200 karakter"),
+  participantType: Yup.string()
+    .oneOf(PARTICIPANT_TYPE_CODES as unknown as string[], "Pilih peran praktisi")
+    .required("Pilih peran praktisi"),
+  practitionerId: ihsId("praktisi"),
+  practitionerDisplay: Yup.string().trim().default("").max(200, "Nama praktisi maksimal 200 karakter"),
 
-  // ── Lokasi pelayanan ──
   locationId: Yup.string()
-    .required("Location ID wajib diisi")
-    .trim(),
+    .trim()
+    .required("ID lokasi wajib diisi")
+    .matches(UUID_REGEX, "ID lokasi harus UUID (36 karakter)"),
+  locationDisplay: Yup.string().trim().default("").max(300, "Nama lokasi maksimal 300 karakter"),
+  serviceClassSet: Yup.boolean().default(false),
+  serviceClass: Yup.string()
+    .default("")
+    .when("serviceClassSet", {
+      is: true,
+      then: () =>
+        Yup.string()
+          .oneOf(SERVICE_CLASS_CODES as unknown as string[], "Pilih kelas layanan")
+          .required("Pilih kelas layanan"),
+    }),
+  upgradeClass: Yup.string()
+    .default("kelas-tetap")
+    .oneOf(UPGRADE_CLASS_CODES as unknown as string[], "Pilih penanda kelas"),
 
-  locationDisplay: Yup.string()
-    .required("Nama lokasi wajib diisi")
-    .max(300, "Nama lokasi maksimal 300 karakter")
-    .trim(),
+  diagnoses: Yup.array()
+    .of(diagnosisItem)
+    .default([])
+    .when("status", {
+      is: "finished",
+      then: (s) => s.min(1, "Kunjungan Selesai wajib punya minimal satu diagnosis (Rule 10457)"),
+    }),
 });
 
-export type EncounterFormValues = {
-  encounterId?: string;
-  identifierValue: string;
-  status: EncounterStatusValue;
+export interface EncounterDiagnosisValues {
+  conditionId: string;
+  conditionDisplay: string;
+  role: DiagnosisRoleCode;
+}
+
+export interface EncounterFormValues {
+  encounterId: string;
   classCode: EncounterClassCode;
+  status: EncounterStatusValue;
+  identifierValue: string;
+  arrivedAt: string;
+  inProgressAt: string;
+  endSet: boolean;
+  finishedAt: string;
   patientId: string;
   patientDisplay: string;
-  participantTypeCode: ParticipantTypeCode;
+  participantType: ParticipantTypeCode;
   practitionerId: string;
   practitionerDisplay: string;
-  periodStart: string;
-  periodEnd?: string;
   locationId: string;
   locationDisplay: string;
-};
+  serviceClassSet: boolean;
+  serviceClass: ServiceClassCode | "";
+  upgradeClass: UpgradeClassCode;
+  diagnoses: EncounterDiagnosisValues[];
+}
 
 // ─────────────────────────────────────────────
-// Schema: GET
+// GET
 // ─────────────────────────────────────────────
 
 export const encounterGetSchema = Yup.object({
-  encounterId: optionalUuid("Encounter ID"),
-
+  encounterId: Yup.string()
+    .trim()
+    .default("")
+    .test("uuid", "ID Encounter harus UUID (36 karakter)", (v) => !v || UUID_REGEX.test(v)),
   patientId: Yup.string()
-    .optional()
-    .default(undefined)
-    .trim(),
-
-  status: Yup.string()
-    .oneOf(["", ...ENCOUNTER_STATUS_VALUES], "Status tidak valid")
-    .optional()
-    .default(undefined),
+    .trim()
+    .default("")
+    .test("ihs-id", "ID pasien hanya huruf, angka, dan strip", (v) => !v || IHS_ID_REGEX.test(v)),
 });
 
-export type EncounterGetValues = {
-  encounterId?: string;
-  patientId?: string;
-  status?: "" | EncounterStatusValue;
-};
+export interface EncounterGetValues {
+  encounterId: string;
+  patientId: string;
+}

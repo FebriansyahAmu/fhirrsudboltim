@@ -26,6 +26,7 @@ interface SyncKindPanelProps {
   kinds: readonly SyncKind[];
   onUsePayload?: SyncPanelProps["onUsePayload"];
   onSummary?: SyncPanelProps["onSummary"];
+  reloadSignal?: number;
 }
 
 /** Pergantian jenis terakhir — dibaca pemilih yang baru dipasang (panel di-remount). */
@@ -40,7 +41,7 @@ interface SwitchState {
  * Lebih dari satu sumber → pemilih jenis bersegmen di kepala kartu; pemilih
  * dikunci selama proses kirim berjalan.
  */
-export function SyncKindPanel({ resourceType, kinds, onUsePayload, onSummary }: SyncKindPanelProps) {
+export function SyncKindPanel({ resourceType, kinds, onUsePayload, onSummary, reloadSignal }: SyncKindPanelProps) {
   const [kind, setKind] = useState(kinds[0].module);
   const [busy, setBusy] = useState(false);
   const switchRef = useRef<SwitchState>({ pending: false, refocus: false });
@@ -58,6 +59,7 @@ export function SyncKindPanel({ resourceType, kinds, onUsePayload, onSummary }: 
       onSummary={onSummary}
       onBusyChange={setBusy}
       extension={active.extension}
+      reloadSignal={reloadSignal}
       headerExtra={
         kinds.length > 1 ? (
           <KindPicker
