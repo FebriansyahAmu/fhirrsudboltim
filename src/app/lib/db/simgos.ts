@@ -577,3 +577,83 @@ export async function simgosReconcileEncounterDiagnosis(
     conn.release();
   }
 }
+
+// ── QuestionnaireResponse (pengkajian resep Q0007) ──────────────────────────
+// Trigger `questionnaire_response_before_insert/update` mengisi subject,
+// encounter, author & source HANYA saat INSERT/UPDATE (dan memaksa send=0 bila
+// subject/encounter kosong). Baris yang lahir sebelum Encounter-nya terkirim
+// tak pernah terisi ulang → POST 400 "Reference is mandatory : source".
+
+/** Referensi JSON `{reference}` berawalan `prefix/` dan tidak kosong. */
+export const qrRefOk = (col: string, prefix: string) =>
+  `IFNULL(JSON_UNQUOTE(JSON_EXTRACT(${col}, '$.reference')) LIKE '${prefix}/_%', 0)`;
+
+/** Kunjungan farmasi asal resep (meniru trigger: `kunjungan.REF = refId`, LIMIT 1). */
+const QR_NOPEN_SQL =
+  "(SELECT k.`NOPEN` FROM `pendaftaran`.`kunjungan` k WHERE k.`REF` = q.`refId` LIMIT 1)";
+
+/** Baris belum terkirim (alias `q`). */
+export const QR_UNSENT_SQL = "(q.`id` IS NULL OR q.`id` = '')";
+
+/**
+ * Inti siap kirim: send=1 + subject / encounter / source terisi (alias `q`).
+ * `author` sengaja di luar: baris tanpa apoteker tidak bisa diperbaiki dengan
+ * menyegarkan, jadi jangan dipilih ulang terus-menerus.
+ */
+export const QR_CORE_READY_SQL =
+  "(q.`send` = 1 AND " +
+  [
+    qrRefOk("q.`subject`", "Patient"),
+    qrRefOk("q.`encounter`", "Encounter"),
+    qrRefOk("q.`source`", "Patient"),
+  ].join(" AND ") +
+  ")";
+
+/** Encounter kunjungannya sudah terkirim + pasiennya ada (`getEncounter` tak NULL). */
+export const QR_ENCOUNTER_OK_SQL = `(\`kemkes-ihs\`.\`getEncounter\`(${QR_NOPEN_SQL}) IS NOT NULL)`;
+
+/**
+ * Encounter kunjungan (NOPEN yang sama) punya subject pasien — sumber subject
+ * trigger (`LEFT JOIN encounter e ON e.refId = k.NOPEN`, kunjungan pertama).
+ */
+export const QR_SUBJECT_OK_SQL =
+  "IFNULL((SELECT " +
+  qrRefOk("e.`subject`", "Patient") +
+  " FROM `kemkes-ihs`.`encounter` e WHERE e.`refId` = " +
+  QR_NOPEN_SQL +
+  " LIMIT 1), 0)";
+
+/** Statement terkunci tulis ke-9 (diekspor hanya untuk diuji lewat EXPLAIN). */
+export const QR_REFRESH_SQL =
+  "UPDATE `kemkes-ihs`.`questionnaire_response` q SET q.`send` = 1 " +
+  `WHERE ${QR_UNSENT_SQL} AND NOT ${QR_CORE_READY_SQL} ` +
+  `AND ${QR_ENCOUNTER_OK_SQL} AND ${QR_SUBJECT_OK_SQL} ` +
+  "ORDER BY q.`refId` DESC LIMIT ?";
+
+/**
+ * Tulis TERSANKSI ke-9: "Segarkan referensi" QuestionnaireResponse — setel
+ * `send = 1` pada baris BELUM terkirim yang referensi intinya belum lengkap
+ * (send / subject / encounter / source), tetapi Encounter &
+ * pasiennya SUDAH bisa dibentuk. UPDATE ini memicu trigger SIMGOS
+ * `questionnaire_response_before_update`, yang mengisi ulang subject /
+ * encounter / author / source dari data terbaru (dan sendiri mengembalikan
+ * send=0 bila masih kosong). Sama dengan UPDATE yang dijalankan proc SIMGOS
+ * `telaahResepToQuestionnaireResponse` (`SET … send = 1`).
+ *
+ * Statement DIKUNCI (konstanta, hanya kolom `send`), self-gating & idempotent
+ * (baris yang sudah siap / terkirim tak tersentuh). `limit` → UJI N baris
+ * terbaru. Return jumlah baris ter-update.
+ */
+export async function simgosRefreshQuestionnaireResponseRefs(limit: number): Promise<number> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    throw new Error("limit segarkan QuestionnaireResponse harus 1–1000");
+  }
+  const pool = getPool();
+  const conn = await pool.getConnection();
+  try {
+    const res = await conn.query(QR_REFRESH_SQL, [limit]);
+    return Number((res as { affectedRows?: number }).affectedRows ?? 0);
+  } finally {
+    conn.release();
+  }
+}

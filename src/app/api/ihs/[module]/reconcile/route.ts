@@ -7,6 +7,9 @@
 //     UUID) ke specimen.request untuk spesimen ber-refId sama (sekali jalan).
 //   • module=episode-of-care → action=check: BACA kesehatan `eof`; default:
 //     CALL proc `episodeOfCare` utk Condition layak tanpa `eof` (tulis ke-3).
+//   • module=questionnaire-response → action=check: BACA kesiapan pengkajian
+//     resep; default: UPDATE `send=1` terkunci (tulis ke-9) → trigger SIMGOS
+//     mengisi ulang subject/encounter/author/source yang basi.
 //   • module=medication + action=build → CALL proc SIMGOS pembangun `medication`
 //     untuk satu jendela tanggal lampau (backfill resep/penyerahan terlewat).
 
@@ -40,6 +43,10 @@ import {
   checkEpisodeOfCare,
   reconcileEpisodeOfCareBacklog,
 } from "@/app/lib/dal/episode-of-care-writeback";
+import {
+  checkQuestionnaireResponse,
+  refreshQuestionnaireResponseRefs,
+} from "@/app/lib/dal/questionnaire-response-writeback";
 
 const DEFAULT_BATCH = 1000;
 
@@ -110,6 +117,34 @@ export async function POST(
       return NextResponse.json({ updated: built, eligible, pilot: limit != null, done: true });
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Gagal memproses EpisodeOfCare";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  // QuestionnaireResponse: DUA aksi.
+  //   • action="check" → BACA saja: siap kirim, referensi basi yang bisa
+  //     disegarkan, menunggu Encounter, ranap tanpa subject, tanpa apoteker.
+  //   • default → SEGARKAN REFERENSI (UPDATE `send=1` terkunci, tulis ke-9) →
+  //     trigger SIMGOS mengisi ulang referensinya. `limit` → UJI N terbaru dulu.
+  if (module === "questionnaire-response") {
+    let action: string | undefined;
+    let limit: number | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown; limit?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+      const l = Number(body?.limit);
+      if (Number.isFinite(l) && l > 0) limit = Math.floor(l);
+    } catch {
+      // tanpa body → aksi default.
+    }
+    try {
+      if (action === "check") {
+        return NextResponse.json(await checkQuestionnaireResponse());
+      }
+      const { updated } = await refreshQuestionnaireResponseRefs(limit);
+      return NextResponse.json({ updated, pilot: limit != null, done: true });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memproses QuestionnaireResponse";
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }
