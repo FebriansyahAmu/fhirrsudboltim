@@ -207,7 +207,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
     name: "Specimen",
     path: "/specimen",
     icon: TestTubeIcon,
-    desc: "Spesimen laboratorium pasien",
+    desc: "Spesimen lab — tautan ServiceRequest → Observation",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
     badge: "Active",
