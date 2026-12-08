@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { planMedBuildWindows, ymdShift, ymdShort } from "@/app/lib/ihs/medication-build-plan";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import DateRangePicker from "./DateRangePicker";
@@ -289,42 +290,7 @@ function ToolGroupLabel({ label }: { label: string }) {
   );
 }
 
-// ── Bangun Medication: perencanaan jendela tanggal ──
-/** Geser `YYYY-MM-DD` sebanyak `n` hari (aritmetika UTC, bebas zona waktu). */
-function ymdShift(s: string, n: number): string {
-  const [y, m, d] = s.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
-}
-/** Tanggal LOKAL hari ini `YYYY-MM-DD` (konsisten dgn DateRangePicker). */
-function localTodayYmd(): string {
-  const t = new Date();
-  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(
-    t.getDate(),
-  ).padStart(2, "0")}`;
-}
-/** "2026-11-05" → "5 Nov". */
-function ymdShort(s: string): string {
-  const [y, m, d] = s.split("-").map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString("id-ID", {
-    day: "numeric",
-    month: "short",
-  });
-}
-/**
- * Proc SIMGOS dgn PTANGGAL=D memproses resep tanggal D-1 & D. Rencanakan D dari
- * ujung rentang mundur tiap 2 hari (tanpa tumpang-tindih) sampai menutup `from`.
- * Ujung dibatasi H-2 (kemarin & hari ini ditangani event SIMGOS sendiri).
- */
-function planMedBuildWindows(
-  from: string,
-  to: string,
-): { windows: string[]; cap: string; clipped: boolean } {
-  const cap = ymdShift(localTodayYmd(), -2);
-  const end = to > cap ? cap : to;
-  const windows: string[] = [];
-  for (let d = end; d >= from; d = ymdShift(d, -2)) windows.push(d);
-  return { windows: windows.reverse(), cap, clipped: to > cap };
-}
+// ── Bangun Medication: perencanaan jendela tanggal → lib/ihs/medication-build-plan ──
 
 type MedBuildTotals = {
   resep: number;
