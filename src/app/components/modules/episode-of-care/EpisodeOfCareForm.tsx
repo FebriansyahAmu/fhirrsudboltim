@@ -1,1117 +1,793 @@
-/**
- * components/modules/episode-of-care/EpisodeOfCareForm.tsx
- *
- * Form input untuk resource EpisodeOfCare.
- * Mendukung dua mode: Form (field-by-field) dan Raw JSON.
- *
- * Pola konsisten dengan AllergyIntoleranceForm.tsx dan ClinicalImpressionForm.tsx.
- *
- * Catatan khusus EpisodeOfCare:
- *   - statusHistory dan diagnosis adalah array dinamis yang bisa ditambah/hapus
- *     menggunakan react-hook-form `useFieldArray`.
- *   - managingOrganization menggunakan Org_id dari env (tidak diinput user).
- *   - careManager ID bisa berupa UUID atau format "N10000001".
- *   - period end opsional — boleh kosong jika episode masih berjalan.
- */
-
 "use client";
 
-import { useForm, useFieldArray, type Resolver } from "react-hook-form";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { ListFilterIcon, PencilLineIcon, WandSparklesIcon } from "lucide-react";
+import { Controller, useForm, useWatch, type FieldErrors, type Resolver } from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
-import { useEffect, useState } from "react";
-
 import {
+  AFTER_WAITLIST,
+  CLOSED_STATUSES,
   episodeOfCareFormSchema,
   episodeOfCareGetSchema,
   type EpisodeOfCareFormValues,
   type EpisodeOfCareGetValues,
+  type EpisodeStatusCode,
 } from "@/app/lib/schemas/episode-of-care.schema";
-import type {
-  EpisodeOfCarePayload,
-  EpisodeOfCareStatus,
-  EpisodeOfCareStatusHistory,
-  EpisodeOfCareDiagnosis,
-} from "@/app/lib/types/fhir";
+import type { EpisodeOfCarePayload, EpisodeOfCareStatusHistory } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
+import { nowWallClock, wallClockToIso } from "@/app/lib/datetime-wita";
 import { safeJsonParse, safeJsonStringify } from "@/app/lib/utils/security";
+import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
+import { DateTimeField } from "@/app/components/modules/form/DateTimeField";
+import { FormField } from "@/app/components/modules/form/FormField";
+import { FormSection } from "@/app/components/modules/form/FormSection";
+import { ID_INPUT, countErrors, patchError } from "@/app/components/modules/form/form-utils";
+import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
+import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
+import { RefInput } from "@/app/components/modules/form/RefInput";
+import { SubmitBar } from "@/app/components/modules/form/SubmitBar";
+import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/form/types";
+import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { EpisodeOfCareDigest, digestEpisodeOfCare, useEpisodeOfCareDigest } from "./EpisodeOfCareDigest";
+import {
+  CUSTOM,
+  DIAGNOSIS_ROLE_OPTIONS,
+  DIAGNOSIS_ROLE_SYSTEM,
+  EOC_TYPE_SYSTEM,
+  ORG_ID,
+  STATUS_OPTIONS,
+  TYPE_TEMPLATES,
+  diagnosisRoleOf,
+  episodeIdSystem,
+  statusMeta,
+  typeTemplateOf,
+} from "./episode-of-care-options";
 
-// ─────────────────────────────────────────────
-// Props
-// ─────────────────────────────────────────────
+const ENDPOINT = "/EpisodeOfCare";
+const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
+const MONO = "font-mono text-xs md:text-xs";
 
-/** Payload autofill dari panel SIMGOS (nonce memicu ulang meski JSON sama). */
-interface AutofillRaw {
-  json: string;
-  nonce: number;
+/** Nomor episode buatan form: "EOC" + jam dinding WITA (yyMMddHHmm) — 13 karakter seperti SIMGOS. */
+function generateEpisodeNo(random = false): string {
+  const digits = nowWallClock().replace(/\D/g, "").slice(2);
+  return `EOC${digits}${random ? String(Math.floor(Math.random() * 100)).padStart(2, "0") : ""}`;
 }
 
-interface EpisodeOfCareFormProps {
-  method: HttpMethod;
-  loading: boolean;
-  onSubmit: (params: {
-    payload?: EpisodeOfCarePayload;
-    resourceId?: string;
-    queryParams?: Record<string, string | undefined>;
-  }) => void;
-  autofillRaw?: AutofillRaw | null;
-}
+/**
+ * Contoh payload — bentuk yang dikirim SIMGOS (sudah diterima Satu Sehat):
+ * daftar tunggu → aktif, period hanya start. Ganti referensinya sebelum kirim.
+ */
+const EXAMPLE_EPISODE = JSON.stringify(
+  {
+    resourceType: "EpisodeOfCare",
+    identifier: [{ system: episodeIdSystem(ORG_ID), value: "EOC2612071020" }],
+    status: "active",
+    statusHistory: [
+      { status: "waitlist", period: { start: "2026-12-07T08:00:00+08:00", end: "2026-12-07T10:20:00+08:00" } },
+      { status: "active", period: { start: "2026-12-07T10:20:00+08:00" } },
+    ],
+    type: [{ coding: [{ system: EOC_TYPE_SYSTEM, code: "cancer", display: "Cancer Management Care" }] }],
+    patient: { reference: "Patient/PXXXXXXXXXX", display: "Nama pasien" },
+    managingOrganization: { reference: `Organization/${ORG_ID || "ORG_ID"}` },
+    period: { start: "2026-12-07T08:00:00+08:00" },
+  },
+  null,
+  2,
+);
+
+/** Contoh body PATCH — JSON Patch (RFC 6902): tutup episode. */
+const EXAMPLE_PATCH = JSON.stringify(
+  [
+    { op: "replace", path: "/status", value: "finished" },
+    { op: "add", path: "/period/end", value: "2026-12-07T15:00:00+08:00" },
+  ],
+  null,
+  2,
+);
 
 // ─────────────────────────────────────────────
-// UI Primitives — konsisten dengan modul lain
+// GET
 // ─────────────────────────────────────────────
 
-interface FieldProps {
-  label: string;
-  required?: boolean;
-  hint?: string;
-  error?: string;
-  children: React.ReactNode;
-}
-
-function Field({ label, required, hint, error, children }: FieldProps) {
-  return (
-    <div className="space-y-1.5">
-      <label className="flex items-baseline gap-1.5 text-[12px] font-semibold text-slate-600">
-        {label}
-        {required && (
-          <span className="text-red-400 font-bold" aria-hidden="true">
-            *
-          </span>
-        )}
-        {hint && (
-          <span className="text-slate-400 font-normal text-[11px]">
-            — {hint}
-          </span>
-        )}
-      </label>
-      {children}
-      {error && (
-        <p
-          className="flex items-center gap-1 text-[11px] text-red-600"
-          role="alert"
-        >
-          <ErrorIcon />
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <div className="h-px flex-1 bg-slate-100" />
-        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest whitespace-nowrap">
-          {title}
-        </span>
-        <div className="h-px flex-1 bg-slate-100" />
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function ErrorIcon() {
-  return (
-    <svg
-      width="11"
-      height="11"
-      viewBox="0 0 11 11"
-      fill="none"
-      className="shrink-0"
-    >
-      <circle
-        cx="5.5"
-        cy="5.5"
-        r="4.5"
-        stroke="currentColor"
-        strokeWidth="1.2"
-      />
-      <path
-        d="M5.5 3.5V5.8"
-        stroke="currentColor"
-        strokeWidth="1.2"
-        strokeLinecap="round"
-      />
-      <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-    </svg>
-  );
-}
-
-function RefPrefix({ label }: { label: string }) {
-  return (
-    <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-[11px] text-slate-400 font-mono whitespace-nowrap">
-      {label}
-    </span>
-  );
-}
-
-// ─────────────────────────────────────────────
-// Input class helpers
-// ─────────────────────────────────────────────
-
-const inputBase =
-  "w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-400/40 focus:border-teal-400 transition-all duration-150";
-const inputErr =
-  "w-full bg-white border border-red-300 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-red-300/40 focus:border-red-400 transition-all duration-150";
-
-function ic(hasError: boolean) {
-  return hasError ? inputErr : inputBase;
-}
-
-// ─────────────────────────────────────────────
-// Submit Button
-// ─────────────────────────────────────────────
-
-const SUBMIT_COLOR: Partial<Record<HttpMethod, string>> = {
-  GET: "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-200",
-  POST: "bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-200",
-  PUT: "bg-amber-600 hover:bg-amber-700 text-white shadow-sm shadow-amber-200",
-  PATCH:
-    "bg-violet-600 hover:bg-violet-700 text-white shadow-sm shadow-violet-200",
-};
-
-function SubmitButton({
-  method,
-  loading,
-}: {
-  method: HttpMethod;
-  loading: boolean;
-}) {
-  const colorCls = loading
-    ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-    : (SUBMIT_COLOR[method] ?? "bg-slate-600 hover:bg-slate-700 text-white");
-
-  return (
-    <button
-      type="submit"
-      disabled={loading}
-      className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${colorCls}`}
-    >
-      {loading ? (
-        <>
-          <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          Mengirim...
-        </>
-      ) : (
-        <>
-          <span className="font-mono font-bold text-xs">{method}</span>
-          /EpisodeOfCare
-        </>
-      )}
-    </button>
-  );
-}
-
-// ─────────────────────────────────────────────
-// Diagnosis Role options — dari HL7 diagnosis-role CodeSystem
-// ─────────────────────────────────────────────
-
-const DIAGNOSIS_ROLE_OPTIONS = [
-  { code: "AD", display: "Admission Diagnosis" },
-  { code: "DD", display: "Discharged Diagnosis" },
-  { code: "CC", display: "Chief Complaint" },
-  { code: "CM", display: "Comorbidity Diagnosis" },
-  { code: "pre-op", display: "Pre-op Diagnosis" },
-  { code: "post-op", display: "Post-op Diagnosis" },
-  { code: "billing", display: "Billing" },
+const ANY = "any";
+const GET_STATUS_OPTIONS: readonly ChoiceOption[] = [
+  { value: ANY, label: "Semua", icon: ListFilterIcon },
+  ...STATUS_OPTIONS.filter((s) => s.value !== "entered-in-error").map((s) => ({ value: s.value, label: s.label, icon: s.icon })),
 ];
 
-// ─────────────────────────────────────────────
-// GET form
-// ─────────────────────────────────────────────
-
 function GetForm({
-  loading,
   onSubmit,
+  loading,
 }: {
+  onSubmit: (params: { queryParams?: Record<string, string | undefined>; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: {
-    resourceId?: string;
-    queryParams: Record<string, string | undefined>;
-  }) => void;
 }) {
   const {
     register,
+    control,
     handleSubmit,
+    setError,
+    setFocus,
     formState: { errors },
   } = useForm<EpisodeOfCareGetValues>({
-    resolver: yupResolver(
-      episodeOfCareGetSchema,
-    ) as unknown as Resolver<EpisodeOfCareGetValues>,
+    resolver: yupResolver(episodeOfCareGetSchema) as unknown as Resolver<EpisodeOfCareGetValues>,
+    defaultValues: { episodeId: "", patientId: "", status: "" },
   });
 
   const onValid = (data: EpisodeOfCareGetValues) => {
-    onSubmit({
-      resourceId: data.episodeOfCareId || undefined,
-      queryParams: {
-        patient: data.patientId ? `Patient/${data.patientId}` : undefined,
-        status: data.status || undefined,
-      },
-    });
+    if (!data.episodeId && !data.patientId) {
+      setError("episodeId", { message: "Isi ID EpisodeOfCare, atau cari dengan pasien" });
+      setFocus("episodeId");
+      return;
+    }
+    // ID diisi → ambil satu episode; parameter lain tidak berlaku.
+    if (data.episodeId) {
+      onSubmit({ resourceId: data.episodeId });
+      return;
+    }
+    onSubmit({ queryParams: { patient: data.patientId, status: data.status || undefined } });
   };
 
   return (
-    <form onSubmit={handleSubmit(onValid)} noValidate className="space-y-4">
-      <Section title="Parameter Pencarian">
-        <Field
-          label="ID EpisodeOfCare"
-          hint="Opsional — kosongkan untuk list"
-          error={errors.episodeOfCareId?.message}
+    <search aria-label="Cari EpisodeOfCare" className="block">
+      <form onSubmit={handleSubmit(onValid)} noValidate className="@container/form space-y-5">
+        <FormSection
+          title="Parameter pencarian"
+          description="Isi ID untuk mengambil satu episode, atau cari semua episode milik pasien (bisa disaring status)."
         >
-          <input
-            {...register("episodeOfCareId")}
-            type="text"
-            placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-            className={`${ic(!!errors.episodeOfCareId)} font-mono`}
-            autoComplete="off"
+          <FormField label="ID EpisodeOfCare" hint="Opsional — bila diisi, parameter lain diabaikan" error={errors.episodeId?.message}>
+            {(a) => <Input {...a} {...ID_INPUT} {...register("episodeId")} placeholder="UUID EpisodeOfCare" className={MONO} />}
+          </FormField>
+          <FormField label="Pasien" hint="patient" error={errors.patientId?.message}>
+            {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="ID IHS pasien" />}
+          </FormField>
+          <Controller
+            control={control}
+            name="status"
+            render={({ field }) => (
+              <FormField label="Status" hint="Hanya berlaku saat mencari dengan pasien" error={errors.status?.message}>
+                {(a) => (
+                  <ChoiceField
+                    {...a}
+                    ref={field.ref}
+                    variant="pills"
+                    options={GET_STATUS_OPTIONS}
+                    value={field.value || ANY}
+                    onChange={(v) => field.onChange(v === ANY ? "" : v)}
+                    onBlur={field.onBlur}
+                  />
+                )}
+              </FormField>
+            )}
           />
-        </Field>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Patient ID" error={errors.patientId?.message}>
-            <input
-              {...register("patientId")}
-              type="text"
-              placeholder="UUID pasien"
-              className={`${ic(!!errors.patientId)} font-mono`}
-              autoComplete="off"
-            />
-          </Field>
-          <Field label="Status" error={errors.status?.message}>
-            <select {...register("status")} className={ic(!!errors.status)}>
-              <option value="">Semua status</option>
-              <option value="planned">Planned</option>
-              <option value="waitlist">Waitlist</option>
-              <option value="active">Active</option>
-              <option value="onhold">On Hold</option>
-              <option value="finished">Finished</option>
-              <option value="cancelled">Cancelled</option>
-              <option value="entered-in-error">Entered in Error</option>
-            </select>
-          </Field>
-        </div>
-      </Section>
-
-      <SubmitButton method="GET" loading={loading} />
-    </form>
+        </FormSection>
+        <SubmitBar method="GET" endpoint={ENDPOINT} loading={loading} />
+      </form>
+    </search>
   );
 }
 
 // ─────────────────────────────────────────────
-// Mutation form — POST / PUT / PATCH
+// POST / PUT / PATCH
 // ─────────────────────────────────────────────
+
+const TYPE_OPTIONS: readonly ChoiceOption[] = [
+  ...TYPE_TEMPLATES.map((t) => ({ value: t.key, label: t.label })),
+  { value: CUSTOM, label: "Isi sendiri", icon: PencilLineIcon },
+];
+
+const STATUS_CHOICES: readonly ChoiceOption<EpisodeStatusCode>[] = STATUS_OPTIONS.map((s) => ({
+  value: s.value,
+  label: s.label,
+  icon: s.icon,
+}));
+
+const ROLE_CHOICES: readonly ChoiceOption<EpisodeOfCareFormValues["diagnosisRole"]>[] = DIAGNOSIS_ROLE_OPTIONS;
+
+type Values = Partial<EpisodeOfCareFormValues>;
+
+const isClosed = (s: string | undefined) => !!s && (CLOSED_STATUSES as readonly string[]).includes(s);
+const canWaitlist = (s: string | undefined) => !!s && (AFTER_WAITLIST as readonly string[]).includes(s);
+
+/**
+ * Riwayat status disusun seperti SIMGOS: (opsional) `waitlist` dari mulai
+ * episode sampai mulai status sekarang, lalu status sekarang (berakhir di
+ * tanggal selesai bila ada).
+ */
+function buildHistory(data: Values): EpisodeOfCareStatusHistory[] {
+  const status = data.status ?? "active";
+  const start = wallClockToIso(data.periodStart);
+  const end = wallClockToIso(data.periodEnd);
+  const waitlist = data.waitlistSet && canWaitlist(status);
+  const current = waitlist ? wallClockToIso(data.statusStart) : start;
+  const entries: EpisodeOfCareStatusHistory[] = [];
+  if (waitlist && start) {
+    entries.push({ status: "waitlist", period: { start, ...(current ? { end: current } : {}) } });
+  }
+  if (current) entries.push({ status, period: { start: current, ...(end ? { end } : {}) } });
+  return entries;
+}
+
+/**
+ * Rakit payload dari isian. Toleran terhadap isian belum lengkap (dipakai juga
+ * untuk ringkasan langsung) — validasi tetap di skema sebelum kirim.
+ */
+function buildPayload(data: Values, method: HttpMethod): EpisodeOfCarePayload {
+  const t = (v: string | undefined) => (v ?? "").trim();
+  const id = t(data.episodeId);
+  const no = t(data.identifierValue);
+  const patient = t(data.patientId);
+  const patientName = t(data.patientDisplay);
+  const manager = t(data.careManagerId);
+  const managerName = t(data.careManagerDisplay);
+  const start = wallClockToIso(data.periodStart);
+  const end = wallClockToIso(data.periodEnd);
+  const history = buildHistory(data);
+  const condition = t(data.conditionId);
+  const role = diagnosisRoleOf(data.diagnosisRole);
+
+  return {
+    resourceType: "EpisodeOfCare",
+    // PUT: id di body wajib sama dengan id di URL.
+    ...(method === "PUT" && id ? { id } : {}),
+    ...(no ? { identifier: [{ system: episodeIdSystem(ORG_ID), value: no }] } : {}),
+    status: data.status ?? "active",
+    ...(history.length ? { statusHistory: history } : {}),
+    type: [{ coding: [{ system: EOC_TYPE_SYSTEM, code: t(data.typeCode), display: t(data.typeDisplay) }] }],
+    ...(data.diagnosisSet && condition
+      ? {
+          diagnosis: [
+            {
+              condition: {
+                reference: `Condition/${condition}`,
+                ...(t(data.conditionDisplay) ? { display: t(data.conditionDisplay) } : {}),
+              },
+              ...(role ? { role: { coding: [{ system: DIAGNOSIS_ROLE_SYSTEM, code: role.value, display: role.display }] } } : {}),
+              rank: Number(data.diagnosisRank) || 1,
+            },
+          ],
+        }
+      : {}),
+    patient: { reference: patient ? `Patient/${patient}` : "", ...(patientName ? { display: patientName } : {}) },
+    ...(ORG_ID ? { managingOrganization: { reference: `Organization/${ORG_ID}` } } : {}),
+    ...(start ? { period: { start, ...(end ? { end } : {}) } } : {}),
+    ...(manager
+      ? { careManager: { reference: `Practitioner/${manager}`, ...(managerName ? { display: managerName } : {}) } }
+      : {}),
+  };
+}
 
 function MutationForm({
   method,
-  loading,
   onSubmit,
+  loading,
   autofillRaw,
 }: {
   method: HttpMethod;
+  onSubmit: (params: { payload: EpisodeOfCarePayload | unknown[]; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: {
-    payload: EpisodeOfCarePayload;
-    resourceId?: string;
-  }) => void;
-  autofillRaw?: AutofillRaw | null;
+  autofillRaw?: AutofillRaw;
 }) {
-  const [mode, setMode] = useState<"form" | "raw">("form");
-  const [rawJson, setRawJson] = useState("");
+  const isPatch = method === "PATCH";
+  const needsId = method === "PUT" || isPatch;
+  const waitlistSwitchId = useId();
+  const diagnosisSwitchId = useId();
+
+  const [mode, setMode] = useState<PayloadMode>("form");
+  const [rawJson, setRawJson] = useState(EXAMPLE_EPISODE);
+  const [patchJson, setPatchJson] = useState(EXAMPLE_PATCH);
+  const [rawId, setRawId] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
+  const [rawIdError, setRawIdError] = useState<string | null>(null);
+  // "Isi sendiri" dipilih tanpa kode → tetap tampak terpilih.
+  const [customType, setCustomType] = useState(false);
+  const rawRef = useRef<HTMLTextAreaElement>(null);
+  const rawIdRef = useRef<HTMLInputElement>(null);
 
-  // Autofill dari panel SIMGOS → buka mode Raw JSON + isi payload.
+  const rawDigest = useEpisodeOfCareDigest(mode === "raw" && !isPatch ? rawJson : "");
+
+  // Autofill dari panel SIMGOS → pindah ke JSON mentah & isi payload.
   useEffect(() => {
-    if (autofillRaw && autofillRaw.json) {
-      setMode("raw");
-      setRawJson(autofillRaw.json);
-      setRawError(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!autofillRaw?.json) return;
+    const parsed = safeJsonParse(autofillRaw.json);
+    setMode("raw");
+    setRawJson(autofillRaw.json);
+    setRawError(null);
+    setRawIdError(null);
+    const id = parsed && typeof parsed === "object" ? (parsed as { id?: unknown }).id : null;
+    setRawId(typeof id === "string" ? id : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya saat nonce berganti
   }, [autofillRaw?.nonce]);
-
-  const needsId = method === "PUT" || method === "PATCH";
 
   const {
     register,
+    control,
     handleSubmit,
     getValues,
-    control,
-    formState: { errors },
+    setValue,
+    setError,
+    setFocus,
+    trigger,
+    formState: { errors, submitCount },
   } = useForm<EpisodeOfCareFormValues>({
-    resolver: yupResolver(
-      episodeOfCareFormSchema,
-    ) as unknown as Resolver<EpisodeOfCareFormValues>,
+    resolver: yupResolver(episodeOfCareFormSchema) as unknown as Resolver<EpisodeOfCareFormValues>,
     defaultValues: {
-      episodeOfCareId: "",
-      identifierValue: "EOC12345",
-      status: "finished",
-      // statusHistory: dua entri default sesuai payload contoh
-      statusHistory: [
-        {
-          status: "active",
-          periodStart: "2022-01-01",
-          periodEnd: "2022-06-30",
-        },
-        {
-          status: "finished",
-          periodStart: "2022-06-30",
-          periodEnd: "2022-06-30",
-        },
-      ],
-      typeCode: "TB-SO",
-      typeDisplay: "Tuberkulosis Sensitif Obat",
-      // diagnosis: satu entri default
-      diagnosis: [
-        {
-          conditionId: "",
-          conditionDisplay:
-            "Tuberculosis of lung, confirmed by sputum microscopy with or without culture",
-          roleCode: "DD",
-          roleDisplay: "Discharged Diagnosis",
-          rank: 1,
-        },
-      ],
+      episodeId: "",
+      identifierValue: generateEpisodeNo(),
+      typeCode: "cancer",
+      typeDisplay: "Cancer Management Care",
+      status: "active",
+      periodStart: nowWallClock(),
+      waitlistSet: false,
+      statusStart: "",
+      periodEnd: "",
+      diagnosisSet: false,
+      conditionId: "",
+      conditionDisplay: "",
+      diagnosisRole: "DD",
+      diagnosisRank: 1,
       patientId: "",
       patientDisplay: "",
-      periodStart: "2012-01-01",
-      periodEnd: "2012-06-30",
       careManagerId: "",
       careManagerDisplay: "",
     },
   });
 
-  /**
-   * useFieldArray — mengelola statusHistory sebagai array dinamis.
-   * Setiap append/remove memicu re-render hanya pada field yang berubah.
-   */
-  const {
-    fields: statusHistoryFields,
-    append: appendStatus,
-    remove: removeStatus,
-  } = useFieldArray({ control, name: "statusHistory" });
+  const watched = useWatch({ control }) as Values;
+  const { typeCode, status, waitlistSet, diagnosisSet } = watched;
+  const activeType = typeTemplateOf(typeCode);
+  const typeValue = activeType?.key ?? (customType || (typeCode ?? "").trim() ? CUSTOM : "");
+  const closed = isClosed(status);
+  const waitlistAllowed = canWaitlist(status);
+  const formDigest = useMemo(
+    () =>
+      mode === "form"
+        ? digestEpisodeOfCare(buildPayload(watched, method) as unknown as Record<string, unknown>)
+        : null,
+    [mode, watched, method],
+  );
 
-  /**
-   * useFieldArray — mengelola diagnosis sebagai array dinamis.
-   */
-  const {
-    fields: diagnosisFields,
-    append: appendDiagnosis,
-    remove: removeDiagnosis,
-  } = useFieldArray({ control, name: "diagnosis" });
+  const revalidate = (...names: (keyof EpisodeOfCareFormValues)[]) => {
+    if (submitCount > 0) void trigger(names);
+  };
+  const opts = { shouldDirty: true } as const;
 
-  /** Bangun payload FHIR R4 dari nilai form yang sudah tervalidasi */
-  const buildPayload = (
-    data: EpisodeOfCareFormValues,
-  ): EpisodeOfCarePayload => {
-    const orgId = process.env.NEXT_PUBLIC_SATU_SEHAT_ORG_ID ?? "ORG_ID_NOT_SET";
-
-    // Map statusHistory dari form values ke format FHIR
-    const statusHistory: EpisodeOfCareStatusHistory[] = (
-      data.statusHistory ?? []
-    ).map((sh) => ({
-      status: sh.status as EpisodeOfCareStatus,
-      period: {
-        start: sh.periodStart,
-        end: sh.periodEnd || undefined,
-      },
-    }));
-
-    // Map diagnosis dari form values ke format FHIR
-    const diagnosis: EpisodeOfCareDiagnosis[] = (data.diagnosis ?? []).map(
-      (d) => ({
-        condition: {
-          reference: `Condition/${d.conditionId}`,
-          display: d.conditionDisplay,
-        },
-        role: {
-          coding: [
-            {
-              system: "http://terminology.hl7.org/CodeSystem/diagnosis-role",
-              code: d.roleCode,
-              display: d.roleDisplay,
-            },
-          ],
-        },
-        rank: d.rank,
-      }),
-    );
-
-    return {
-      resourceType: "EpisodeOfCare",
-      identifier: [
-        {
-          system: `http://sys-ids.kemkes.go.id/episode-of-care/${orgId}`,
-          value: data.identifierValue,
-        },
-      ],
-      status: data.status as EpisodeOfCareStatus,
-      statusHistory,
-      type: [
-        {
-          coding: [
-            {
-              system:
-                "http://terminology.kemkes.go.id/CodeSystem/episodeofcare-type",
-              code: data.typeCode,
-              display: data.typeDisplay,
-            },
-          ],
-        },
-      ],
-      diagnosis,
-      patient: {
-        reference: `Patient/${data.patientId}`,
-        display: data.patientDisplay,
-      },
-      managingOrganization: {
-        reference: `Organization/${orgId}`,
-      },
-      period: {
-        start: data.periodStart,
-        end: data.periodEnd || undefined,
-      },
-      careManager: {
-        reference: `Practitioner/${data.careManagerId}`,
-        display: data.careManagerDisplay || undefined,
-      },
-    };
+  const applyType = (key: string) => {
+    if (key === CUSTOM) {
+      setCustomType(true);
+      setValue("typeCode", "", opts);
+      setValue("typeDisplay", "", opts);
+    } else {
+      const tpl = TYPE_TEMPLATES.find((x) => x.key === key);
+      if (!tpl) return;
+      setCustomType(false);
+      setValue("typeCode", tpl.code, opts);
+      setValue("typeDisplay", tpl.display, opts);
+    }
+    revalidate("typeCode", "typeDisplay");
   };
 
   const onValidForm = (data: EpisodeOfCareFormValues) => {
-    onSubmit({
-      payload: buildPayload(data),
-      resourceId: needsId ? data.episodeOfCareId || undefined : undefined,
-    });
+    if (method === "PUT" && !data.episodeId) {
+      setError("episodeId", { message: "ID EpisodeOfCare wajib untuk PUT" });
+      setFocus("episodeId");
+      return;
+    }
+    onSubmit({ payload: buildPayload(data, method), resourceId: method === "PUT" ? data.episodeId : undefined });
   };
 
-  const handleRawSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = safeJsonParse(rawJson);
-    if (!parsed) {
-      setRawError("JSON tidak valid. Periksa format payload Anda.");
+  const handleRawSubmit = () => {
+    const text = isPatch ? patchJson : rawJson;
+    const parsed = safeJsonParse(text);
+    let error: string | null = null;
+    if (parsed === null || typeof parsed !== "object") {
+      error = "JSON tidak valid. Periksa tanda kutip, koma, dan kurung.";
+    } else if (isPatch) {
+      error = patchError(parsed);
+    } else if (Array.isArray(parsed) || (parsed as { resourceType?: unknown }).resourceType !== "EpisodeOfCare") {
+      error = "Payload harus berupa objek dengan \"resourceType\": \"EpisodeOfCare\". Untuk JSON Patch, pilih metode PATCH.";
+    }
+    if (error) {
+      setRawError(error);
+      rawRef.current?.focus();
       return;
     }
     setRawError(null);
-    onSubmit({ payload: parsed as EpisodeOfCarePayload });
+    // PUT/PATCH butuh ID di URL: dari isian, atau (PUT) dari `id` di payload.
+    const fromBody =
+      !isPatch && typeof (parsed as { id?: unknown }).id === "string" ? (parsed as { id: string }).id : "";
+    const id = rawId.trim() || fromBody;
+    if (needsId && !id) {
+      setRawIdError(`ID EpisodeOfCare wajib untuk ${method}`);
+      rawIdRef.current?.focus();
+      return;
+    }
+    setRawIdError(null);
+    onSubmit({ payload: parsed as EpisodeOfCarePayload | unknown[], resourceId: needsId ? id : undefined });
   };
 
   const syncRaw = () => {
-    const values = getValues();
-    // Preview dari nilai form saat ini (sebelum validasi)
-    setRawJson(
-      safeJsonStringify(buildPayload(values as EpisodeOfCareFormValues)),
-    );
+    setRawJson(safeJsonStringify(buildPayload(getValues(), method)));
+    setRawError(null);
   };
 
-  // Error accessor shorthand untuk nested array
-  const shErrors = errors.statusHistory;
-  const dgErrors = errors.diagnosis;
+  const errorCount = countErrors(errors as FieldErrors);
+  const endpoint = needsId ? `${ENDPOINT}/{id}` : ENDPOINT;
+  const statusLabel = statusMeta(status)?.label ?? "status sekarang";
+
+  const idField = (
+    <FormField
+      label="ID EpisodeOfCare"
+      required
+      hint={isPatch ? UUID_HINT : "Diambil dari “id” di payload bila dikosongkan"}
+      error={rawIdError ?? undefined}
+    >
+      {(a) => (
+        <Input
+          {...a}
+          {...ID_INPUT}
+          ref={rawIdRef}
+          value={rawId}
+          onChange={(e) => {
+            setRawId(e.target.value);
+            setRawIdError(null);
+          }}
+          placeholder="UUID EpisodeOfCare"
+          className={MONO}
+        />
+      )}
+    </FormField>
+  );
+
+  // PATCH: hanya JSON Patch — form tidak berlaku.
+  if (isPatch) {
+    return (
+      <form
+        noValidate
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleRawSubmit();
+        }}
+      >
+        <p className="text-xs text-pretty text-muted-foreground">
+          PATCH Satu Sehat memakai <span className="font-medium text-foreground">JSON Patch</span> (RFC 6902): array
+          operasi yang hanya mengubah bagian tertentu. Contoh di bawah menutup episode —{" "}
+          <code className="font-mono text-[11px]">replace /status</code> menjadi Selesai dan{" "}
+          <code className="font-mono text-[11px]">add /period/end</code>.
+        </p>
+        {idField}
+        <RawJsonEditor
+          ref={rawRef}
+          label="JSON Patch"
+          value={patchJson}
+          onChange={(v) => {
+            setPatchJson(v);
+            setRawError(null);
+          }}
+          error={rawError}
+          placeholder='[{ "op": "replace", "path": "/status", "value": "finished" }]'
+          hint="Operasi: add, remove, replace, move, copy, test. Path diawali “/”, mis. /status, /period/end, atau /careManager."
+        />
+        <SubmitBar method={method} endpoint={endpoint} loading={loading} />
+      </form>
+    );
+  }
 
   return (
     <div className="space-y-4">
-      {/* Mode toggle */}
-      <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1 w-fit">
-        {(["form", "raw"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setMode(m)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              mode === m
-                ? "bg-white text-slate-800 shadow-sm"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            {m === "form" ? "🧩 Form" : "{ } Raw JSON"}
-          </button>
-        ))}
-      </div>
+      <PayloadModeToggle value={mode} onChange={setMode} />
 
-      {/* ── Form mode ── */}
-      {mode === "form" && (
-        <form
-          onSubmit={handleSubmit(onValidForm)}
-          noValidate
-          className="space-y-4"
-        >
-          {/* ID resource — hanya PUT/PATCH */}
-          {needsId && (
-            <Section title="Identifikasi">
-              <Field
-                label="ID EpisodeOfCare"
-                required
-                error={errors.episodeOfCareId?.message}
-              >
-                <input
-                  {...register("episodeOfCareId")}
-                  type="text"
-                  placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                  className={`${ic(!!errors.episodeOfCareId)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-            </Section>
+      {mode === "form" ? (
+        <form onSubmit={handleSubmit(onValidForm)} noValidate className="@container/form space-y-5">
+          {method === "PUT" && (
+            <FormSection title="Identifikasi">
+              <FormField label="ID EpisodeOfCare" required hint={UUID_HINT} error={errors.episodeId?.message}>
+                {(a) => (
+                  <Input {...a} {...ID_INPUT} {...register("episodeId")} placeholder="UUID EpisodeOfCare" className={MONO} />
+                )}
+              </FormField>
+            </FormSection>
           )}
 
-          {/* Identifier + Status */}
-          <Section title="Identifier & Status">
-            <Field
-              label="Nomor Identifier"
+          <FormSection
+            title="Episode"
+            description="SIMGOS membangun episode Kanker berstatus Aktif dari diagnosis utama kanker. Jenis lain memakai kode CodeSystem Kemkes."
+          >
+            <FormField
+              label="No. episode"
               required
-              hint="Nomor episode dari sistem fasilitas"
+              hint="identifier — nomor lokal RS"
               error={errors.identifierValue?.message}
             >
-              <div className="flex">
-                <span
-                  className="flex items-center px-2.5 bg-amber-50 border border-r-0 border-amber-200 rounded-l-xl text-[10px] text-amber-600 font-mono whitespace-nowrap max-w-45 truncate"
-                  title="sys-ids.kemkes.go.id/episode-of-care/{ORG_ID}"
-                >
-                  sys-ids.kemkes.go.id/episode-of-care/…
-                </span>
-                <input
-                  {...register("identifierValue")}
-                  type="text"
-                  placeholder="EOC12345"
-                  className={`${ic(!!errors.identifierValue)} rounded-l-none border-l-0 font-mono`}
-                  autoComplete="off"
-                />
-              </div>
-            </Field>
-
-            <Field
-              label="Status Saat Ini"
-              required
-              error={errors.status?.message}
-            >
-              <select {...register("status")} className={ic(!!errors.status)}>
-                <option value="planned">Planned</option>
-                <option value="waitlist">Waitlist</option>
-                <option value="active">Active</option>
-                <option value="onhold">On Hold</option>
-                <option value="finished">Finished</option>
-                <option value="cancelled">Cancelled</option>
-                <option value="entered-in-error">Entered in Error</option>
-              </select>
-            </Field>
-          </Section>
-
-          {/* Status History — array dinamis */}
-          <Section title="Riwayat Status">
-            <div className="space-y-3">
-              {statusHistoryFields.map((field, index) => (
-                <div
-                  key={field.id}
-                  className="bg-slate-50 rounded-xl border border-slate-100 p-3 space-y-3"
-                >
-                  {/* Header baris */}
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      Riwayat #{index + 1}
-                    </span>
-                    {/* Tombol hapus — nonaktif jika hanya 1 item (minimal 1 diperlukan) */}
-                    <button
-                      type="button"
-                      onClick={() => removeStatus(index)}
-                      disabled={statusHistoryFields.length <= 1}
-                      className="text-[11px] text-red-400 hover:text-red-600 disabled:text-slate-300 disabled:cursor-not-allowed transition-colors font-medium"
+              {(a) => (
+                <InputGroup>
+                  <InputGroupInput {...a} {...ID_INPUT} {...register("identifierValue")} placeholder="No. episode" className={MONO} />
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton
+                      size="xs"
+                      aria-label="Buat No. episode"
+                      onClick={() => {
+                        setValue("identifierValue", generateEpisodeNo(true), opts);
+                        revalidate("identifierValue");
+                      }}
                     >
-                      Hapus
-                    </button>
-                  </div>
-
-                  <Field
-                    label="Status"
-                    required
-                    error={shErrors?.[index]?.status?.message}
-                  >
-                    <select
-                      {...register(`statusHistory.${index}.status`)}
-                      className={ic(!!shErrors?.[index]?.status)}
-                    >
-                      <option value="planned">Planned</option>
-                      <option value="waitlist">Waitlist</option>
-                      <option value="active">Active</option>
-                      <option value="onhold">On Hold</option>
-                      <option value="finished">Finished</option>
-                      <option value="cancelled">Cancelled</option>
-                      <option value="entered-in-error">Entered in Error</option>
-                    </select>
-                  </Field>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field
-                      label="Tanggal Mulai"
-                      required
-                      error={shErrors?.[index]?.periodStart?.message}
-                    >
-                      <input
-                        {...register(`statusHistory.${index}.periodStart`)}
-                        type="date"
-                        className={ic(!!shErrors?.[index]?.periodStart)}
-                      />
-                    </Field>
-                    <Field
-                      label="Tanggal Akhir"
-                      hint="Opsional"
-                      error={shErrors?.[index]?.periodEnd?.message}
-                    >
-                      <input
-                        {...register(`statusHistory.${index}.periodEnd`)}
-                        type="date"
-                        className={ic(!!shErrors?.[index]?.periodEnd)}
-                      />
-                    </Field>
-                  </div>
-                </div>
-              ))}
-
-              {/* Root-level error untuk array statusHistory */}
-              {errors.statusHistory?.root?.message && (
-                <p
-                  className="flex items-center gap-1 text-[11px] text-red-600"
-                  role="alert"
-                >
-                  <ErrorIcon />
-                  {errors.statusHistory.root.message}
-                </p>
+                      <WandSparklesIcon aria-hidden data-icon="inline-start" />
+                      Buat nomor
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                </InputGroup>
               )}
-
-              <button
-                type="button"
-                onClick={() =>
-                  appendStatus({
-                    status: "active",
-                    periodStart: "",
-                    periodEnd: "",
-                  })
-                }
-                className="flex items-center gap-1.5 text-[12px] text-teal-600 hover:text-teal-800 font-semibold transition-colors"
-              >
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-                  <circle
-                    cx="7"
-                    cy="7"
-                    r="6"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                  />
-                  <path
-                    d="M7 4V10M4 7H10"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                Tambah Riwayat Status
-              </button>
+            </FormField>
+            <FormField label="Jenis episode" hint={activeType?.hint}>
+              {(a) => <ChoiceField {...a} variant="pills" options={TYPE_OPTIONS} value={typeValue} onChange={applyType} />}
+            </FormField>
+            <div className="grid gap-3 @md/form:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]">
+              <FormField label="Kode jenis" required hint="episodeofcare-type" error={errors.typeCode?.message}>
+                {(a) => <Input {...a} {...ID_INPUT} {...register("typeCode")} placeholder="mis. cancer" className={MONO} />}
+              </FormField>
+              <FormField label="Nama jenis" required hint="Display resmi, bahasa Inggris" error={errors.typeDisplay?.message}>
+                {(a) => <Input {...a} {...register("typeDisplay")} autoComplete="off" placeholder="mis. Cancer Management Care" />}
+              </FormField>
             </div>
-          </Section>
-
-          {/* Tipe Episode */}
-          <Section title="Tipe Episode">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Kode Tipe"
-                required
-                error={errors.typeCode?.message}
-              >
-                <input
-                  {...register("typeCode")}
-                  type="text"
-                  placeholder="TB-SO"
-                  className={`${ic(!!errors.typeCode)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-              <Field
-                label="Display Tipe"
-                required
-                error={errors.typeDisplay?.message}
-              >
-                <input
-                  {...register("typeDisplay")}
-                  type="text"
-                  placeholder="Tuberkulosis Sensitif Obat"
-                  className={ic(!!errors.typeDisplay)}
-                />
-              </Field>
-            </div>
-            <p className="text-[10px] text-slate-400">
-              Sistem:
-              http://terminology.kemkes.go.id/CodeSystem/episodeofcare-type
-            </p>
-          </Section>
-
-          {/* Diagnosis — array dinamis */}
-          <Section title="Diagnosis">
-            <div className="space-y-3">
-              {diagnosisFields.map((field, index) => (
-                <div
-                  key={field.id}
-                  className="bg-slate-50 rounded-xl border border-slate-100 p-3 space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      Diagnosis #{index + 1}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeDiagnosis(index)}
-                      disabled={diagnosisFields.length <= 1}
-                      className="text-[11px] text-red-400 hover:text-red-600 disabled:text-slate-300 disabled:cursor-not-allowed transition-colors font-medium"
-                    >
-                      Hapus
-                    </button>
-                  </div>
-
-                  <Field
-                    label="Condition ID"
-                    required
-                    error={dgErrors?.[index]?.conditionId?.message}
-                  >
-                    <div className="flex">
-                      <RefPrefix label="Condition/" />
-                      <input
-                        {...register(`diagnosis.${index}.conditionId`)}
-                        type="text"
-                        placeholder="UUID"
-                        className={`${ic(!!dgErrors?.[index]?.conditionId)} rounded-l-none border-l-0 font-mono`}
-                        autoComplete="off"
-                      />
-                    </div>
-                  </Field>
-
-                  <Field
-                    label="Display Kondisi"
-                    required
-                    error={dgErrors?.[index]?.conditionDisplay?.message}
-                  >
-                    <input
-                      {...register(`diagnosis.${index}.conditionDisplay`)}
-                      type="text"
-                      placeholder="Nama diagnosis / kondisi"
-                      className={ic(!!dgErrors?.[index]?.conditionDisplay)}
+            <Controller
+              control={control}
+              name="status"
+              render={({ field }) => (
+                <FormField label="Status" required hint={statusMeta(field.value)?.hint} error={errors.status?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      variant="pills"
+                      options={STATUS_CHOICES}
+                      value={field.value}
+                      onChange={(v) => {
+                        field.onChange(v);
+                        revalidate("periodEnd", "statusStart");
+                      }}
+                      onBlur={field.onBlur}
                     />
-                  </Field>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <Field
-                      label="Kode Peran"
-                      required
-                      error={dgErrors?.[index]?.roleCode?.message}
-                    >
-                      <select
-                        {...register(`diagnosis.${index}.roleCode`)}
-                        className={ic(!!dgErrors?.[index]?.roleCode)}
-                        onChange={(e) => {
-                          // Auto-isi roleDisplay berdasarkan kode yang dipilih
-                          const found = DIAGNOSIS_ROLE_OPTIONS.find(
-                            (o) => o.code === e.target.value,
-                          );
-                          if (found) {
-                            // register tidak expose setValue — gunakan native approach
-                            const el = e.target
-                              .closest("form")
-                              ?.querySelector(
-                                `[name="diagnosis.${index}.roleDisplay"]`,
-                              ) as HTMLInputElement | null;
-                            if (el) el.value = found.display;
-                          }
-                        }}
-                      >
-                        {DIAGNOSIS_ROLE_OPTIONS.map((o) => (
-                          <option key={o.code} value={o.code}>
-                            {o.code} — {o.display}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-
-                    <Field
-                      label="Display Peran"
-                      required
-                      error={dgErrors?.[index]?.roleDisplay?.message}
-                    >
-                      <input
-                        {...register(`diagnosis.${index}.roleDisplay`)}
-                        type="text"
-                        placeholder="Discharged Diagnosis"
-                        className={ic(!!dgErrors?.[index]?.roleDisplay)}
-                      />
-                    </Field>
-
-                    <Field
-                      label="Rank"
-                      required
-                      hint="1 = primer"
-                      error={dgErrors?.[index]?.rank?.message}
-                    >
-                      <input
-                        {...register(`diagnosis.${index}.rank`, {
-                          valueAsNumber: true,
-                        })}
-                        type="number"
-                        min={1}
-                        max={99}
-                        placeholder="1"
-                        className={ic(!!dgErrors?.[index]?.rank)}
-                      />
-                    </Field>
-                  </div>
-                </div>
-              ))}
-
-              {errors.diagnosis?.root?.message && (
-                <p
-                  className="flex items-center gap-1 text-[11px] text-red-600"
-                  role="alert"
-                >
-                  <ErrorIcon />
-                  {errors.diagnosis.root.message}
-                </p>
+                  )}
+                </FormField>
               )}
-
-              <button
-                type="button"
-                onClick={() =>
-                  appendDiagnosis({
-                    conditionId: "",
-                    conditionDisplay: "",
-                    roleCode: "DD",
-                    roleDisplay: "Discharged Diagnosis",
-                    rank: diagnosisFields.length + 1,
-                  })
-                }
-                className="flex items-center gap-1.5 text-[12px] text-teal-600 hover:text-teal-800 font-semibold transition-colors"
-              >
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-                  <circle
-                    cx="7"
-                    cy="7"
-                    r="6"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                  />
-                  <path
-                    d="M7 4V10M4 7H10"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                Tambah Diagnosis
-              </button>
-            </div>
-          </Section>
-
-          {/* Referensi Pasien */}
-          <Section title="Pasien">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Patient ID"
-                required
-                error={errors.patientId?.message}
-              >
-                <div className="flex">
-                  <RefPrefix label="Patient/" />
-                  <input
-                    {...register("patientId")}
-                    type="text"
-                    placeholder="UUID"
-                    className={`${ic(!!errors.patientId)} rounded-l-none border-l-0 font-mono`}
-                    autoComplete="off"
-                  />
-                </div>
-              </Field>
-              <Field
-                label="Nama Pasien"
-                required
-                error={errors.patientDisplay?.message}
-              >
-                <input
-                  {...register("patientDisplay")}
-                  type="text"
-                  placeholder="Nama lengkap pasien"
-                  className={ic(!!errors.patientDisplay)}
-                />
-              </Field>
-            </div>
-          </Section>
-
-          {/* Periode & Care Manager */}
-          <Section title="Periode & Care Manager">
-            <div className="grid grid-cols-2 gap-3">
-              <Field
-                label="Periode Mulai"
-                required
-                error={errors.periodStart?.message}
-              >
-                <input
-                  {...register("periodStart")}
-                  type="date"
-                  className={ic(!!errors.periodStart)}
-                />
-              </Field>
-              <Field
-                label="Periode Akhir"
-                hint="Opsional"
-                error={errors.periodEnd?.message}
-              >
-                <input
-                  {...register("periodEnd")}
-                  type="date"
-                  className={ic(!!errors.periodEnd)}
-                />
-              </Field>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Care Manager ID"
-                required
-                hint="UUID atau N10000001"
-                error={errors.careManagerId?.message}
-              >
-                <div className="flex">
-                  <RefPrefix label="Practitioner/" />
-                  <input
-                    {...register("careManagerId")}
-                    type="text"
-                    placeholder="UUID atau N10000001"
-                    className={`${ic(!!errors.careManagerId)} rounded-l-none border-l-0 font-mono`}
-                    autoComplete="off"
-                  />
-                </div>
-              </Field>
-              <Field
-                label="Nama Care Manager"
-                hint="Opsional"
-                error={errors.careManagerDisplay?.message}
-              >
-                <input
-                  {...register("careManagerDisplay")}
-                  type="text"
-                  placeholder="Dokter Bronsig"
-                  className={ic(!!errors.careManagerDisplay)}
-                />
-              </Field>
-            </div>
-
-            {/* Info managingOrganization — otomatis dari env */}
-            <div className="flex items-start gap-2 px-3 py-2.5 bg-blue-50 border border-blue-100 rounded-xl">
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 14 14"
-                fill="none"
-                className="shrink-0 mt-0.5 text-blue-500"
-              >
-                <circle
-                  cx="7"
-                  cy="7"
-                  r="6"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                />
-                <path
-                  d="M7 6V10"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                />
-                <circle cx="7" cy="4.5" r="0.6" fill="currentColor" />
-              </svg>
-              <p className="text-[11px] text-blue-700 leading-relaxed">
-                <span className="font-semibold">managingOrganization</span>{" "}
-                diisi otomatis dari{" "}
-                <code className="font-mono bg-blue-100 px-1 rounded">
-                  NEXT_PUBLIC_SATU_SEHAT_ORG_ID
-                </code>
-              </p>
-            </div>
-          </Section>
-
-          <SubmitButton method={method} loading={loading} />
-        </form>
-      )}
-
-      {/* ── Raw JSON mode ── */}
-      {mode === "raw" && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium">
-              Raw JSON Payload
-            </span>
-            <button
-              type="button"
-              onClick={syncRaw}
-              className="text-[11px] text-teal-600 hover:text-teal-800 font-medium transition-colors"
-            >
-              ↩ Sync dari form
-            </button>
-          </div>
-
-          <form onSubmit={handleRawSubmit} className="space-y-2">
-            <textarea
-              value={rawJson}
-              onChange={(e) => {
-                setRawJson(e.target.value);
-                setRawError(null);
-              }}
-              rows={22}
-              placeholder='{"resourceType": "EpisodeOfCare", ...}'
-              className={`w-full bg-slate-50 border rounded-xl px-4 py-3 text-xs font-mono text-slate-700 leading-relaxed resize-none focus:outline-none focus:ring-2 transition-all ${
-                rawError
-                  ? "border-red-300 focus:ring-red-300/40 focus:border-red-400"
-                  : "border-slate-200 focus:ring-teal-400/40 focus:border-teal-400"
-              }`}
-              spellCheck={false}
-              aria-label="Raw JSON payload EpisodeOfCare"
             />
+          </FormSection>
 
-            {rawError && (
-              <p
-                className="flex items-center gap-1 text-[11px] text-red-600"
-                role="alert"
-              >
-                <ErrorIcon />
-                {rawError}
-              </p>
-            )}
+          <FormSection
+            title="Periode & riwayat status"
+            description="Jam dalam WITA. Riwayat status (statusHistory) disusun otomatis dari isian ini — lihat linimasa di ringkasan."
+          >
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <Controller
+                control={control}
+                name="periodStart"
+                render={({ field }) => (
+                  <FormField label="Mulai episode" required hint="period.start" error={errors.periodStart?.message}>
+                    {(a) => (
+                      <DateTimeField
+                        {...a}
+                        ref={field.ref}
+                        value={field.value}
+                        onChange={(v) => {
+                          field.onChange(v);
+                          revalidate("statusStart", "periodEnd");
+                        }}
+                        onBlur={field.onBlur}
+                      />
+                    )}
+                  </FormField>
+                )}
+              />
+              <Controller
+                control={control}
+                name="periodEnd"
+                render={({ field }) => (
+                  <FormField
+                    label="Selesai"
+                    required={closed}
+                    hint={closed ? "period.end — wajib untuk Selesai / Batal" : "Opsional — kosongkan bila masih berjalan"}
+                    error={errors.periodEnd?.message}
+                  >
+                    {(a) => (
+                      <DateTimeField {...a} ref={field.ref} value={field.value} onChange={field.onChange} onBlur={field.onBlur} />
+                    )}
+                  </FormField>
+                )}
+              />
+            </div>
+            <div hidden={!waitlistAllowed} className="space-y-3">
+              <Controller
+                control={control}
+                name="waitlistSet"
+                render={({ field }) => (
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id={waitlistSwitchId}
+                      ref={field.ref}
+                      size="sm"
+                      checked={field.value}
+                      onBlur={field.onBlur}
+                      onCheckedChange={(on) => {
+                        field.onChange(on);
+                        // Mulai dari mulai episode agar tidak memilih dari kosong.
+                        if (on && !getValues("statusStart")) setValue("statusStart", getValues("periodStart"));
+                        revalidate("statusStart", "periodEnd");
+                      }}
+                    />
+                    <Label htmlFor={waitlistSwitchId} className="text-xs font-normal">
+                      Ada masa daftar tunggu <span className="text-muted-foreground">(seperti SIMGOS)</span>
+                    </Label>
+                  </div>
+                )}
+              />
+              {/* Tetap dipasang (hanya disembunyikan) → urutan fokus galat = urutan tampilan. */}
+              <div hidden={!waitlistSet} className="space-y-2 rounded-lg bg-muted/40 p-3 dark:bg-input/20">
+                <Controller
+                  control={control}
+                  name="statusStart"
+                  render={({ field }) => (
+                    <FormField
+                      label={`Mulai ${statusLabel.toLowerCase()}`}
+                      required
+                      hint="Akhir daftar tunggu — tidak sebelum mulai episode"
+                      error={errors.statusStart?.message}
+                    >
+                      {(a) => (
+                        <DateTimeField
+                          {...a}
+                          ref={field.ref}
+                          value={field.value}
+                          onChange={(v) => {
+                            field.onChange(v);
+                            revalidate("periodEnd");
+                          }}
+                          onBlur={field.onBlur}
+                          className="@md/form:max-w-80"
+                        />
+                      )}
+                    </FormField>
+                  )}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Riwayat: Daftar tunggu (mulai episode → jam ini), lalu {statusLabel} sejak jam ini.
+                </p>
+              </div>
+            </div>
+          </FormSection>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all ${
-                loading
-                  ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-                  : (SUBMIT_COLOR[method] ??
-                    "bg-slate-600 text-white hover:bg-slate-700")
-              }`}
-            >
-              {loading ? (
+          <FormSection title="Diagnosis" description="Opsional — SIMGOS tidak mengirimkannya. Merujuk Condition yang sudah terkirim.">
+            <Controller
+              control={control}
+              name="diagnosisSet"
+              render={({ field }) => (
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id={diagnosisSwitchId}
+                    ref={field.ref}
+                    size="sm"
+                    checked={field.value}
+                    onBlur={field.onBlur}
+                    onCheckedChange={(on) => {
+                      field.onChange(on);
+                      revalidate("conditionId");
+                    }}
+                  />
+                  <Label htmlFor={diagnosisSwitchId} className="text-xs font-normal">
+                    Sertakan diagnosis <span className="text-muted-foreground">(diagnosis)</span>
+                  </Label>
+                </div>
+              )}
+            />
+            <div hidden={!diagnosisSet} className="space-y-3 rounded-lg bg-muted/40 p-3 dark:bg-input/20">
+              <div className="grid gap-3 @md/form:grid-cols-2">
+                <FormField label="Condition" required hint="UUID Condition terkirim" error={errors.conditionId?.message}>
+                  {(a) => <RefInput {...a} prefix="Condition/" {...register("conditionId")} placeholder="UUID Condition" />}
+                </FormField>
+                <FormField label="Nama diagnosis" hint="Opsional, mis. kode ICD-10 + nama" error={errors.conditionDisplay?.message}>
+                  {(a) => <Input {...a} {...register("conditionDisplay")} autoComplete="off" placeholder="mis. C50.9 Kanker payudara" />}
+                </FormField>
+              </div>
+              <div className="grid gap-3 @md/form:grid-cols-[minmax(0,1fr)_6rem]">
+                <Controller
+                  control={control}
+                  name="diagnosisRole"
+                  render={({ field }) => (
+                    <FormField label="Peran" hint="diagnosis-role HL7" error={errors.diagnosisRole?.message}>
+                      {(a) => (
+                        <ChoiceField
+                          {...a}
+                          ref={field.ref}
+                          variant="pills"
+                          options={ROLE_CHOICES}
+                          value={field.value}
+                          onChange={field.onChange}
+                          onBlur={field.onBlur}
+                        />
+                      )}
+                    </FormField>
+                  )}
+                />
+                <FormField label="Rank" hint="1 = utama" error={errors.diagnosisRank?.message}>
+                  {(a) => (
+                    <Input {...a} {...register("diagnosisRank")} inputMode="numeric" autoComplete="off" className="tabular-nums" />
+                  )}
+                </FormField>
+              </div>
+            </div>
+          </FormSection>
+
+          <FormSection title="Referensi">
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField label="Pasien" required error={errors.patientId?.message}>
+                {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="ID IHS pasien" />}
+              </FormField>
+              <FormField label="Nama pasien" hint="Opsional" error={errors.patientDisplay?.message}>
+                {(a) => <Input {...a} {...register("patientDisplay")} autoComplete="off" placeholder="Nama lengkap" />}
+              </FormField>
+              <FormField label="Care manager" hint="Opsional — dokter penanggung jawab" error={errors.careManagerId?.message}>
+                {(a) => <RefInput {...a} prefix="Practitioner/" {...register("careManagerId")} placeholder="ID IHS nakes" />}
+              </FormField>
+              <FormField label="Nama care manager" hint="Opsional" error={errors.careManagerDisplay?.message}>
+                {(a) => <Input {...a} {...register("careManagerDisplay")} autoComplete="off" placeholder="Nama nakes" />}
+              </FormField>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Organisasi pengelola (managingOrganization) diisi otomatis dengan RS ini
+              {ORG_ID ? (
                 <>
-                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Mengirim...
+                  {" "}
+                  — <code className="font-mono text-[11px]">Organization/{ORG_ID}</code>.
                 </>
               ) : (
-                <>
-                  <span className="font-mono font-bold text-xs">{method}</span>
-                  /EpisodeOfCare
-                </>
+                " bila ID organisasi sudah diatur."
               )}
-            </button>
-          </form>
-        </div>
+            </p>
+          </FormSection>
+
+          <EpisodeOfCareDigest digest={formDigest} />
+
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {submitCount > 0 && errorCount > 0 ? (
+              <span className="text-destructive">{errorCount} isian perlu diperbaiki</span>
+            ) : (
+              <>
+                Kolom bertanda <span className="text-destructive">*</span> wajib diisi
+              </>
+            )}
+          </SubmitBar>
+        </form>
+      ) : (
+        <form
+          noValidate
+          className="@container/form space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleRawSubmit();
+          }}
+        >
+          {needsId && idField}
+          <EpisodeOfCareDigest digest={rawDigest.digest} problem={rawDigest.problem} />
+          <RawJsonEditor
+            ref={rawRef}
+            value={rawJson}
+            onChange={(v) => {
+              setRawJson(v);
+              setRawError(null);
+            }}
+            error={rawError}
+            placeholder='{ "resourceType": "EpisodeOfCare", … }'
+            onSyncFromForm={syncRaw}
+          />
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {rawDigest.digest && rawDigest.digest.warnings.length > 0 && (
+              <span className="text-warning">{rawDigest.digest.warnings.length} peringatan — lihat ringkasan di atas</span>
+            )}
+          </SubmitBar>
+        </form>
       )}
     </div>
   );
@@ -1123,18 +799,19 @@ function MutationForm({
 
 export default function EpisodeOfCareForm({
   method,
-  loading,
   onSubmit,
+  loading,
   autofillRaw,
-}: EpisodeOfCareFormProps) {
+}: ResourceFormProps<EpisodeOfCarePayload>) {
   if (method === "GET") {
-    return <GetForm loading={loading} onSubmit={(p) => onSubmit(p)} />;
+    return <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />;
   }
   return (
     <MutationForm
       method={method}
       loading={loading}
-      onSubmit={(p) => onSubmit(p)}
+      // JSON Patch (array) dikirim apa adanya sebagai body PATCH.
+      onSubmit={(params) => onSubmit(params as { payload: EpisodeOfCarePayload; resourceId?: string })}
       autofillRaw={autofillRaw}
     />
   );
