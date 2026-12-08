@@ -10,6 +10,11 @@ export interface ChoiceOption<V extends string = string> {
   value: V;
   label: string;
   icon?: LucideIcon;
+  /**
+   * Nada saat terpilih — untuk jawaban yang bermakna (mis. Sesuai = success,
+   * Tidak sesuai = warning). Tanpa nada: sorotan netral bawaan.
+   */
+  tone?: "success" | "warning";
 }
 
 /** Cukup `focus()` — dipakai react-hook-form untuk memfokuskan field pertama yang galat. */
@@ -28,6 +33,8 @@ interface ChoiceFieldProps<V extends string> extends Partial<FieldControlProps> 
    */
   variant?: "segmented" | "pills";
   disabled?: boolean;
+  /** Segmented: ikon tetap tampil di jalur sempit (bawaan: disembunyikan di bawah 24rem). */
+  iconsAlways?: boolean;
   className?: string;
   ref?: Ref<ChoiceFieldHandle>;
 }
@@ -37,7 +44,17 @@ const SEGMENTED_ROOT =
   "@container/choice flex h-8 w-full items-stretch gap-0.5 rounded-lg bg-muted p-0.5 dark:bg-input/30 aria-invalid:ring-2 aria-invalid:ring-destructive/20 aria-invalid:inset-ring aria-invalid:inset-ring-destructive dark:aria-invalid:ring-destructive/40";
 
 const SEGMENTED_ITEM =
-  "inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-[0.8rem] font-medium whitespace-nowrap text-muted-foreground transition-colors outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/80 disabled:pointer-events-none disabled:opacity-50 data-[state=checked]:bg-card data-[state=checked]:text-foreground data-[state=checked]:shadow-sm data-[state=checked]:[&_svg:not([class*='text-'])]:text-primary dark:data-[state=checked]:bg-input/40 forced-colors:data-[state=checked]:underline motion-reduce:transition-none [&_svg]:size-3.5 [&_svg]:shrink-0 @max-sm/choice:px-1.5 @max-sm/choice:[&_svg]:hidden";
+  "inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-[0.8rem] font-medium whitespace-nowrap text-muted-foreground transition-colors outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/80 disabled:pointer-events-none disabled:opacity-50 data-[state=checked]:bg-card data-[state=checked]:text-foreground data-[state=checked]:shadow-sm data-[state=checked]:[&_svg:not([class*='text-'])]:text-primary dark:data-[state=checked]:bg-input/40 forced-colors:data-[state=checked]:underline motion-reduce:transition-none [&_svg]:size-3.5 [&_svg]:shrink-0";
+
+const SEGMENTED_NARROW = "@max-sm/choice:px-1.5 @max-sm/choice:[&_svg]:hidden";
+
+/** Nada terpilih (menimpa sorotan netral; teks + ikon ikut bernada). */
+const TONE_CHECKED: Record<NonNullable<ChoiceOption["tone"]>, string> = {
+  success:
+    "data-[state=checked]:bg-success-muted data-[state=checked]:text-success data-[state=checked]:inset-ring data-[state=checked]:inset-ring-success/25 dark:data-[state=checked]:bg-success-muted data-[state=checked]:[&_svg]:text-success",
+  warning:
+    "data-[state=checked]:bg-warning-muted data-[state=checked]:text-warning data-[state=checked]:inset-ring data-[state=checked]:inset-ring-warning/30 dark:data-[state=checked]:bg-warning-muted data-[state=checked]:[&_svg]:text-warning",
+};
 
 const PILLS_ROOT = "group/choice flex flex-wrap gap-1.5";
 
@@ -55,6 +72,7 @@ export function ChoiceField<V extends string>({
   onBlur,
   variant = "segmented",
   disabled,
+  iconsAlways,
   className,
   ref,
   id,
@@ -95,7 +113,11 @@ export function ChoiceField<V extends string>({
           <RadioGroupPrimitive.Item
             key={o.value}
             value={o.value}
-            className={variant === "segmented" ? SEGMENTED_ITEM : PILLS_ITEM}
+            className={cn(
+              variant === "segmented" ? SEGMENTED_ITEM : PILLS_ITEM,
+              variant === "segmented" && !iconsAlways && SEGMENTED_NARROW,
+              o.tone && TONE_CHECKED[o.tone],
+            )}
           >
             {Icon && <Icon aria-hidden />}
             <span className="truncate">{o.label}</span>

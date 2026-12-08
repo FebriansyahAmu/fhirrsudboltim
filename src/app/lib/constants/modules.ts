@@ -225,7 +225,7 @@ export const FHIR_MODULES: ModuleInfo[] = [
     name: "QuestionnaireResponse",
     path: "/questionnaire-response",
     icon: ClipboardCheckIcon,
-    desc: "Jawaban kuesioner klinis",
+    desc: "Pengkajian resep farmasi (Q0007)",
     group: "Klinis",
     methods: ["POST", "GET", "PUT", "PATCH"],
     badge: "Active",

@@ -982,20 +982,31 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
   // ── QuestionnaireResponse (pengkajian resep Q0007) ──
   // Dikirim dalam konteks kunjungan → butuh encounter.reference
   // (terbentuk setelah Encounter terkirim) ⇒ dependsOn Encounter.
+  // Status (100% completed) & Kuesioner (100% Q0007) tidak ditampilkan. Jawaban
+  // SIMGOS hampir tetap; satu-satunya yang bervariasi = 3.3 alergi/ROTD (dari
+  // ALERGI_OBAT). Proc SIMGOS menyarangkan grup 2 & 3 di dalam grup 1 → 3.3 ada
+  // di item[0].item[5].item[2]; cadangan untuk struktur Q0007 setingkat.
   "questionnaire-response": {
     module: "questionnaire-response",
     resourceType: "QuestionnaireResponse",
     table: "questionnaire_response",
     keyCol: "refId",
-    keyLabel: "No. Kuesioner",
+    keyLabel: "No. resep",
     readyFlag: "send",
     orderCol: "refId",
     columns: [
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
-      { col: "questionnaire", label: "Kuesioner", type: "code" },
-      { col: "author", label: "Petugas", type: "text", jsonPath: "$.display" },
-      { col: "status", label: "Status", type: "code" },
+      { col: "author", label: "Apoteker", type: "text", jsonPath: "$.display" },
+      {
+        col: "item",
+        label: "Alergi/ROTD",
+        type: "text",
+        jsonPath: "$[0].item[5].item[2].answer[0].valueBoolean",
+        alt: [{ col: "item", jsonPath: "$[2].item[2].answer[0].valueBoolean" }],
+        valueMap: { true: "Ada", false: "Tidak ada" },
+      },
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
+      { col: "nopen", label: "Tgl. daftar", type: "yymmdd" },
       { col: "authored", label: "Diisi", type: "date" },
     ],
     dateKey: { kind: "yymmdd-prefix", keyLength: 10, col: "nopen" },
