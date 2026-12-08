@@ -22,7 +22,8 @@ const SAMPLE = 24;
 /** Nama obat tanpa KFA yang paling sering — untuk dipetakan di master SIMGOS. */
 const TOP_NAMES = 6;
 
-const UUID_RE_SQL = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+/** Regex UUID (SQL) — `id` terkirim berbentuk UUID Satu Sehat. */
+export const UUID_RE_SQL = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 
 export interface MedicationCheck {
   total: number;
@@ -47,6 +48,26 @@ export interface MedicationCheck {
 }
 
 const n = (v: unknown) => Number(v ?? 0);
+
+/**
+ * Penyerahan belum terkirim yang authorizingPrescription-nya kini bisa diisi
+ * (resepnya terkirim). Cermin SELECT dari reconcileMedicationDispenseAuth (join
+ * trigger SIMGOS). Dipakai Periksa obat & Periksa resep.
+ */
+export async function countDispenseAuthFillable(): Promise<number> {
+  const authSql = `
+    SELECT COUNT(*) AS cnt
+    FROM \`kemkes-ihs\`.medication_dispanse d
+    JOIN \`layanan\`.farmasi o ON o.KUNJUNGAN = d.refId AND o.FARMASI = d.barang
+    JOIN \`layanan\`.order_detil_resep odr ON odr.ID = o.ID_ORDER_DETAIL
+    JOIN \`kemkes-ihs\`.medication_request mreq
+      ON mreq.refId = odr.ORDER_ID AND mreq.barang = odr.FARMASI AND mreq.group_racikan = odr.GROUP_RACIKAN
+    WHERE d.status_racikan = 0 AND d.id IS NULL AND mreq.id REGEXP ?
+      AND (d.authorizingPrescription IS NULL
+        OR NOT (JSON_UNQUOTE(JSON_EXTRACT(d.authorizingPrescription, '$[0].reference')) <=> CONCAT('MedicationRequest/', mreq.id)))`;
+  const rows = await simgosQuery<{ cnt: unknown }>(authSql, [UUID_RE_SQL]);
+  return n(rows[0]?.cnt);
+}
 
 const SENT = "(m.id IS NOT NULL AND m.id <> '')";
 const HAS_KFA =
@@ -94,22 +115,10 @@ export async function checkMedication(): Promise<MedicationCheck> {
     ORDER BY cnt DESC
     LIMIT ${TOP_NAMES}`;
 
-  // Cermin SELECT dari reconcileMedicationDispenseAuth (join trigger SIMGOS).
-  const authSql = `
-    SELECT COUNT(*) AS cnt
-    FROM \`kemkes-ihs\`.medication_dispanse d
-    JOIN \`layanan\`.farmasi o ON o.KUNJUNGAN = d.refId AND o.FARMASI = d.barang
-    JOIN \`layanan\`.order_detil_resep odr ON odr.ID = o.ID_ORDER_DETAIL
-    JOIN \`kemkes-ihs\`.medication_request mreq
-      ON mreq.refId = odr.ORDER_ID AND mreq.barang = odr.FARMASI AND mreq.group_racikan = odr.GROUP_RACIKAN
-    WHERE d.status_racikan = 0 AND d.id IS NULL AND mreq.id REGEXP ?
-      AND (d.authorizingPrescription IS NULL
-        OR NOT (JSON_UNQUOTE(JSON_EXTRACT(d.authorizingPrescription, '$[0].reference')) <=> CONCAT('MedicationRequest/', mreq.id)))`;
-
-  const [mainRows, nameRows, authRows] = await Promise.all([
+  const [mainRows, nameRows, dispenseAuthFillable] = await Promise.all([
     simgosQuery<MainRow>(mainSql, [UUID_RE_SQL]),
     simgosQuery<{ name: string | null; cnt: unknown }>(namesSql),
-    simgosQuery<{ cnt: unknown }>(authSql, [UUID_RE_SQL]),
+    countDispenseAuthFillable(),
   ]);
   const r = mainRows[0];
 
@@ -125,6 +134,6 @@ export async function checkMedication(): Promise<MedicationCheck> {
     noIngredientCount: n(r?.noIngredientCount),
     waitingEncounter: n(r?.waitingEncounter),
     requestPending: n(r?.requestPending),
-    dispenseAuthFillable: n(authRows[0]?.cnt),
+    dispenseAuthFillable,
   };
 }

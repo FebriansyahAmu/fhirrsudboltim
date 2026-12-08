@@ -1052,7 +1052,7 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     table: "medication_request",
     keyCol: "refId",
     keyCols: ["barang", "group_racikan"],
-    keyLabel: "No. Resep",
+    keyLabel: "No. resep",
     readyFlag: "send",
     orderCol: "refId",
     // reportedBoolean tinyint → boolean FHIR saat merakit payload.
@@ -1065,9 +1065,28 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
         type: "text",
         jsonPath: "$.display",
       },
-      { col: "status", label: "Status", type: "code" },
-      { col: "nopen", label: "No. Pendaftaran", type: "code" },
-      { col: "authoredOn", label: "Tanggal", type: "date" },
+      { col: "requester", label: "Dokter", type: "text", jsonPath: "$.display" },
+      // Status selalu `completed` (100% data) → diganti rute & aturan pakai.
+      {
+        col: "dosageInstruction",
+        label: "Rute",
+        type: "text",
+        jsonPath: "$[0].route.coding[0].code",
+        valueMap: {
+          O: "Oral",
+          P: "Parenteral",
+          "inj.intravenous": "Injeksi IV",
+          ointment: "Salep",
+          lamella: "Lamela",
+          ocular: "Mata",
+          R: "Rektal",
+          Inhal: "Inhalasi",
+          otic: "Telinga",
+        },
+      },
+      // Teks aturan pakai (KETERANGAN order resep) — kosong di ±60% data.
+      { col: "dosageInstruction", label: "Aturan pakai", type: "text", jsonPath: "$[0].text" },
+      { col: "authoredOn", label: "Tgl. resep", type: "date" },
     ],
     dateKey: { kind: "yymmdd-prefix", keyLength: 10, col: "nopen" },
     // Dua dependensi — Medication & Encounter (keduanya harus terkirim dulu).
