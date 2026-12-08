@@ -19,6 +19,11 @@ const adapter = new PrismaMariaDb({
   port: Number(process.env.DATABASE_PORT),
   connectionLimit: 5,
   allowPublicKeyRetrieval: true,
+  // Bawaan driver mariadb 1 dtk terlalu ketat: handshake ke DB remote
+  // terukur 0,5–3,7 dtk (lebih lambat saat dev sedang kompilasi) → setiap
+  // percobaan gagal dan pool kosong ("pool timeout … active=0 idle=0").
+  connectTimeout: 15000,
+  acquireTimeout: 20000,
 });
 export const prisma =
   globalForPrisma.prisma ??

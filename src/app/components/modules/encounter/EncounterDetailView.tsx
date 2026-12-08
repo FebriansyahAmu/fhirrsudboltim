@@ -230,39 +230,36 @@ function Hl({ text, q }: { text: string; q: string }) {
 }
 
 // ── Scroll-spy ───────────────────────────────────────────────────────────────
-// Bawaan: `scroll-target-group: auto` pada <nav> + `:target-current` (Chrome/Edge
-// 140+). Cadangan: IntersectionObserver garis tengah viewport → kelas
-// `.target-current`. Gaya keduanya disatukan lewat `:is()` — selektor yang
-// tidak dikenal di dalam `:is()` diabaikan, bukan membatalkan seluruh aturan.
-// Kelas ditulis utuh (bukan dirakit) agar terbaca pemindai Tailwind.
+// Bawaan: `scroll-target-group: auto` pada <nav> → browser (Chrome/Edge 140+)
+// menandai tautan aktif dengan `:target-current`; dibaca lewat JS tiap frame
+// gulir. Cadangan: IntersectionObserver garis tengah viewport. Keduanya hanya
+// mengisi `aria-current` — gaya memakai atribut itu, bukan `:target-current`,
+// karena parser CSS Turbopack (Lightning CSS) belum mengenal pseudo-class
+// tersebut dan menolak aturannya ("Parsing CSS source code failed").
 const NAV_LINK = cn(
   "relative flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap text-muted-foreground outline-none transition-colors",
   "hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/80",
   // Layar sempit: sub-menu bergaris bawah.
   "after:pointer-events-none after:absolute after:inset-x-2.5 after:-bottom-1 after:h-0.5 after:rounded-full after:bg-transparent",
-  "[&:is(:target-current,.target-current)]:font-medium [&:is(:target-current,.target-current)]:text-foreground [&:is(:target-current,.target-current)]:after:bg-primary",
+  "aria-[current=true]:font-medium aria-[current=true]:text-foreground aria-[current=true]:after:bg-primary",
   // Rel lebar: sorotan latar + bilah kiri (bukan warna saja).
   "@4xl/page:hover:bg-muted @4xl/page:after:inset-x-auto @4xl/page:after:inset-y-1.5 @4xl/page:after:bottom-auto @4xl/page:after:left-0 @4xl/page:after:h-auto @4xl/page:after:w-0.5",
-  "@4xl/page:[&:is(:target-current,.target-current)]:bg-accent @4xl/page:[&:is(:target-current,.target-current)]:text-accent-foreground",
+  "@4xl/page:aria-[current=true]:bg-accent @4xl/page:aria-[current=true]:text-accent-foreground",
 );
-
-type SpyMode = "native" | "fallback" | null;
 
 function useScrollSpy(navRef: RefObject<HTMLElement | null>, ids: string[]) {
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [mode, setMode] = useState<SpyMode>(null);
   const idsKey = ids.join("|");
 
   useEffect(() => {
     const nav = navRef.current;
     if (!nav || ids.length === 0) return;
     const native = CSS.supports("scroll-target-group", "auto");
-    setMode(native ? "native" : "fallback");
 
     if (native) {
-      // :target-current mengurus tampilan; aria-current disinkronkan saat gulir
-      // berhenti. Target aktif baru diperbarui pada frame render berikutnya →
-      // baca setelah dua frame agar tidak tertinggal satu bagian.
+      // Target aktif baru diperbarui pada frame render berikutnya → baca
+      // setelah dua frame agar tidak tertinggal satu bagian. Dibaca tiap frame
+      // gulir (bukan hanya scrollend) supaya sorotan mengikuti langsung.
       let frame = 0;
       const sync = () => {
         cancelAnimationFrame(frame);
@@ -274,8 +271,10 @@ function useScrollSpy(navRef: RefObject<HTMLElement | null>, ids: string[]) {
         });
       };
       sync();
+      window.addEventListener("scroll", sync, { passive: true });
       document.addEventListener("scrollend", sync);
       return () => {
+        window.removeEventListener("scroll", sync);
         document.removeEventListener("scrollend", sync);
         cancelAnimationFrame(frame);
       };
@@ -325,7 +324,7 @@ function useScrollSpy(navRef: RefObject<HTMLElement | null>, ids: string[]) {
     });
   }, [navRef, activeId]);
 
-  return { activeId, mode };
+  return activeId;
 }
 
 // ── Sub-komponen ───────────────────────────────────────────────────────────
@@ -684,7 +683,7 @@ export function EncounterDetailView({ refId }: { refId: string }) {
   }, [q]);
 
   const ids = useMemo(() => families.map((f) => f.id), [families]);
-  const { activeId, mode } = useScrollSpy(navRef, ids);
+  const activeId = useScrollSpy(navRef, ids);
 
   const totals = useMemo(() => {
     const groups = data?.groups ?? [];
@@ -1002,7 +1001,7 @@ export function EncounterDetailView({ refId }: { refId: string }) {
                         <a
                           href={`#${f.id}`}
                           aria-current={active ? "true" : undefined}
-                          className={cn(NAV_LINK, mode === "fallback" && active && "target-current")}
+                          className={NAV_LINK}
                         >
                           <Icon aria-hidden className="size-3.5 shrink-0" />
                           <span className="@4xl/page:flex-1 @4xl/page:whitespace-normal">{f.family}</span>
