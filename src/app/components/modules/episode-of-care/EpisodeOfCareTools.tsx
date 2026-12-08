@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CircleCheckIcon,
@@ -13,11 +13,11 @@ import {
   TriangleAlertIcon,
   UserRoundXIcon,
   CopyXIcon,
-  type LucideIcon,
 } from "lucide-react";
 import { StageChain, type ChainStage } from "@/app/components/modules/StageChain";
 import { useReturnFocus } from "@/app/components/common/use-return-focus";
 import type { SyncToolsProps } from "@/app/components/sync/extension";
+import { CHECK_LINK_CLASS, CheckItem } from "@/app/components/sync/CheckItem";
 import { ToolCard, type ToolOutcome } from "@/app/components/sync/ToolCard";
 import { useToolRunner } from "@/app/components/sync/use-tool-runner";
 import {
@@ -31,7 +31,6 @@ import {
   AlertDialogMedia,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { cn } from "@/lib/utils";
 
 const fmt = (n: number) => n.toLocaleString("id-ID");
 
@@ -257,15 +256,6 @@ export function EpisodeOfCareTools({ module, loading, sendBusy, setBusy, reload,
   );
 }
 
-type Tone = "ok" | "warn" | "fail" | "info";
-
-const TONE_ICON_CLASS: Record<Tone, string> = {
-  ok: "bg-success-muted text-success",
-  warn: "bg-warning-muted text-warning",
-  fail: "bg-danger-muted text-destructive",
-  info: "bg-info-muted text-info",
-};
-
 /** Hasil periksa: satu baris per pemeriksaan — ikon bernada + hitungan + penjelasan. */
 function CheckList({ check, openPayload }: { check: EpisodeCheck; openPayload: (key: string) => void }) {
   return (
@@ -288,6 +278,8 @@ function CheckList({ check, openPayload }: { check: EpisodeCheck; openPayload: (
             : "Tidak ada episode ganda untuk pasien yang sama."
         }
         keys={check.duplicates}
+        keyLabel="Ref EOC"
+        maxKeys={8}
         openPayload={openPayload}
       />
       <CheckItem
@@ -301,6 +293,8 @@ function CheckList({ check, openPayload }: { check: EpisodeCheck; openPayload: (
             : "Semua episode belum terkirim sudah punya pasien."
         }
         keys={check.noPatient}
+        keyLabel="Ref EOC"
+        maxKeys={8}
         openPayload={openPayload}
       />
       <CheckItem
@@ -312,10 +306,7 @@ function CheckList({ check, openPayload }: { check: EpisodeCheck; openPayload: (
           check.encounterPending ? (
             <>
               Episode sudah terkirim, tetapi Encounter-nya belum dikirim ulang dengan rujukan episode.{" "}
-              <Link
-                href="/encounter"
-                className="rounded-sm font-medium text-foreground underline underline-offset-2 outline-hidden focus-visible:ring-2 focus-visible:ring-ring/80"
-              >
+              <Link href="/encounter" className={CHECK_LINK_CLASS}>
                 Buka Encounter
               </Link>
             </>
@@ -325,54 +316,5 @@ function CheckList({ check, openPayload }: { check: EpisodeCheck; openPayload: (
         }
       />
     </ul>
-  );
-}
-
-function CheckItem({
-  icon: Icon,
-  tone,
-  count,
-  label,
-  hint,
-  keys,
-  openPayload,
-}: {
-  icon: LucideIcon;
-  tone: Tone;
-  count: number;
-  label: string;
-  hint: ReactNode;
-  keys?: number[];
-  openPayload?: (key: string) => void;
-}) {
-  return (
-    <li className="flex items-start gap-2 text-xs">
-      <span aria-hidden className={cn("mt-px flex size-4 shrink-0 items-center justify-center rounded-full", TONE_ICON_CLASS[tone])}>
-        <Icon className="size-2.5" />
-      </span>
-      <div className="min-w-0 space-y-0.5">
-        <p className="font-medium">
-          <span className="tabular-nums">{fmt(count)}</span> {label}
-        </p>
-        <p className="text-pretty text-muted-foreground">{hint}</p>
-        {keys && keys.length > 0 && openPayload && (
-          <p className="flex flex-wrap items-center gap-1 pt-0.5">
-            <span className="text-muted-foreground">Ref EOC:</span>
-            {keys.slice(0, 8).map((k) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => openPayload(String(k))}
-                aria-label={`Lihat payload Ref EOC ${k}`}
-                className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground outline-hidden transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/80 dark:bg-input/30"
-              >
-                {k}
-              </button>
-            ))}
-            {keys.length > 8 && <span className="text-muted-foreground">+{fmt(keys.length - 8)}</span>}
-          </p>
-        )}
-      </div>
-    </li>
   );
 }

@@ -10,6 +10,7 @@
 //   • module=questionnaire-response → action=check: BACA kesiapan pengkajian
 //     resep; default: UPDATE `send=1` terkunci (tulis ke-9) → trigger SIMGOS
 //     mengisi ulang subject/encounter/author/source yang basi.
+//   • module=medication + action=check → BACA saja (checkMedication)
 //   • module=medication + action=build → CALL proc SIMGOS pembangun `medication`
 //     untuk satu jendela tanggal lampau (backfill resep/penyerahan terlewat).
 
@@ -39,6 +40,7 @@ import {
   reconcileMedicationDispenseAuth,
 } from "@/app/lib/dal/medication-writeback";
 import { buildMedicationForDate } from "@/app/lib/dal/medication-build";
+import { checkMedication } from "@/app/lib/dal/medication-check";
 import {
   checkEpisodeOfCare,
   reconcileEpisodeOfCareBacklog,
@@ -176,6 +178,16 @@ export async function POST(
     // action="build" → BANGUN baris `medication` yang terlewat untuk SATU jendela
     // (`date`-1 … `date`) via CALL proc SIMGOS sendiri (orderResepToMedication +
     // pelayanaResepToMedication). Klien mengulang per jendela dalam rentang.
+    // action="check" → BACA saja: kesiapan kirim (tanpa KFA, menunggu Encounter,
+    // resep tanpa MedicationRequest, penyerahan yang auth-nya bisa diisi).
+    if (action === "check") {
+      try {
+        return NextResponse.json(await checkMedication());
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "Gagal memeriksa Medication";
+        return NextResponse.json({ error: msg }, { status: 502 });
+      }
+    }
     if (action === "build") {
       if (!date) {
         return NextResponse.json({ error: "date wajib diisi" }, { status: 400 });

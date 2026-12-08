@@ -58,8 +58,8 @@ export interface MockResourceConfig {
   getQuery: string;
   /** Galat validasi Satu Sehat tiruan untuk kiriman yang gagal. */
   failure: { text: string; expression: string };
-  /** Resource prasyarat (label "Menunggu …"); bawaan "Encounter". */
-  dependsOnLabel?: string;
+  /** Resource prasyarat (label "Menunggu …"); bawaan "Encounter"; `null` = tanpa prasyarat. */
+  dependsOnLabel?: string | null;
   /** Awalan tautan Rincian per baris (`${detailBase}/${key}`), seperti registry. */
   detailBase?: string;
   /** Catatan awal: [modul, indeks baris, tanda, isi]. */
@@ -128,7 +128,10 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
   const DB: Record<string, { rows: MockRow[]; notes: Record<string, RowNote> }> = {};
   for (const [mod, m] of Object.entries(cfg.modules)) {
     const keyOf = cfg.keyOf;
-    DB[mod] = { rows: buildRows(m, keyOf ? (n, i) => keyOf(n, i, mod) : undefined), notes: {} };
+    const rows = buildRows(m, keyOf ? (n, i) => keyOf(n, i, mod) : undefined);
+    // Tanpa prasyarat (mis. Medication) → tidak ada baris "Menunggu …".
+    if (cfg.dependsOnLabel === null) for (const r of rows) if (r.state === "waiting") r.state = "pending";
+    DB[mod] = { rows, notes: {} };
   }
   const at = new Date().toISOString();
   for (const [mod, i, mark, note] of cfg.seedNotes ?? []) {
@@ -231,8 +234,8 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       totalRows: shown.length,
       totalPages: Math.max(1, Math.ceil(shown.length / PAGE)),
       rows: shown.slice((page - 1) * PAGE, page * PAGE).map((r) => toRow(r, mod)),
-      dependsOnLabel: cfg.dependsOnLabel ?? "Encounter",
-      dependsOnLabels: [cfg.dependsOnLabel ?? "Encounter"],
+      dependsOnLabel: cfg.dependsOnLabel === null ? null : (cfg.dependsOnLabel ?? "Encounter"),
+      dependsOnLabels: cfg.dependsOnLabel === null ? [] : [cfg.dependsOnLabel ?? "Encounter"],
       detailBase: cfg.detailBase ?? null,
       notes: db.notes,
       noteCounts: {

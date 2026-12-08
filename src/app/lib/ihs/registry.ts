@@ -1022,7 +1022,7 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     table: "medication",
     keyCol: "refId",
     keyCols: ["barang", "group_racikan"], // PK komposit → refId tidak unik.
-    keyLabel: "Ref Obat",
+    keyLabel: "Ref obat",
     readyFlag: "send",
     orderCol: "refId",
     columns: [
@@ -1035,8 +1035,9 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
         type: "text",
         valueMap: { "1": "Resep", "2": "Penyerahan" },
       },
-      { col: "status", label: "Status", type: "code" },
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
+      // Status selalu `active` (100% data) → diganti tanggal kunjungan.
+      { col: "nopen", label: "Tgl. daftar", type: "yymmdd" },
     ],
     dateKey: { kind: "yymmdd-prefix", keyLength: 10, col: "nopen" },
   },
