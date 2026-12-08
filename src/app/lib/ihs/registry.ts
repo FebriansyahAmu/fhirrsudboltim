@@ -1265,7 +1265,8 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
         type: "text",
         jsonPath: "$[0].coding[0].display",
       },
-      { col: "status", label: "Status", type: "code" },
+      // Tanpa kolom Status: proc `episodeOfCare` selalu menulis `active` (100%
+      // baris) — tidak informatif, dan tabel lebih lega di layar sempit.
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
       { col: "period", label: "Mulai", type: "date", jsonPath: "$.start" },
     ],

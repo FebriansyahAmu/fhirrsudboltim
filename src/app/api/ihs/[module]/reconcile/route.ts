@@ -5,6 +5,8 @@
 //     katalog LOINC + value/interpretation, per batch (cursor refId).
 //   • module=specimen → salin id ServiceRequest terkirim (service_request.id,
 //     UUID) ke specimen.request untuk spesimen ber-refId sama (sekali jalan).
+//   • module=episode-of-care → action=check: BACA kesehatan `eof`; default:
+//     CALL proc `episodeOfCare` utk Condition layak tanpa `eof` (tulis ke-3).
 //   • module=medication + action=build → CALL proc SIMGOS pembangun `medication`
 //     untuk satu jendela tanggal lampau (backfill resep/penyerahan terlewat).
 
@@ -34,6 +36,10 @@ import {
   reconcileMedicationDispenseAuth,
 } from "@/app/lib/dal/medication-writeback";
 import { buildMedicationForDate } from "@/app/lib/dal/medication-build";
+import {
+  checkEpisodeOfCare,
+  reconcileEpisodeOfCareBacklog,
+} from "@/app/lib/dal/episode-of-care-writeback";
 
 const DEFAULT_BATCH = 1000;
 
@@ -75,6 +81,35 @@ export async function POST(
       return NextResponse.json({ updated, done: true });
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Gagal reconcile Specimen";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  // EpisodeOfCare: DUA aksi.
+  //   • action="check" → BACA saja: tunggakan Condition layak tanpa `eof`,
+  //     baris tanpa pasien, duplikat aktif, Encounter yang belum merujuk.
+  //   • default → BANGUN `eof` untuk Condition dx-utama EOC terkirim yang belum
+  //     punya episode (CALL proc tersanksi `episodeOfCare`, idempotent).
+  //     `limit` (opsional) → UJI N terbaru dulu.
+  if (module === "episode-of-care") {
+    let action: string | undefined;
+    let limit: number | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown; limit?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+      const l = Number(body?.limit);
+      if (Number.isFinite(l) && l > 0) limit = Math.floor(l);
+    } catch {
+      // tanpa body → aksi default.
+    }
+    try {
+      if (action === "check") {
+        return NextResponse.json(await checkEpisodeOfCare());
+      }
+      const { eligible, built } = await reconcileEpisodeOfCareBacklog(limit);
+      return NextResponse.json({ updated: built, eligible, pilot: limit != null, done: true });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memproses EpisodeOfCare";
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }
