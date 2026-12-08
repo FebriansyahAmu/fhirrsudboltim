@@ -179,7 +179,9 @@ export function SyncPanel({
   return (
     <Card className="@container/sync gap-0" aria-busy={busy || undefined}>
       <CardHeader className="flex flex-wrap items-start justify-between gap-3 border-b">
-        <div className="min-w-0 space-y-1">
+        {/* flex-1 + basis: blok judul menyusut (deskripsi panjang membungkus) agar
+            tombol tetap sejajar judul; baru turun ke baris baru di lebar sempit. */}
+        <div className="min-w-0 flex-1 basis-80 space-y-1">
           <CardTitle className="flex flex-wrap items-center gap-2 font-heading text-base">
             {title}
             <Badge variant="outline" className="font-normal text-muted-foreground">
