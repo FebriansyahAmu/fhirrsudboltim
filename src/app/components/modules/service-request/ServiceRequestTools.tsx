@@ -1,16 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Link from "next/link";
-import {
-  ArrowRightIcon,
-  ClipboardPlusIcon,
-  DatabaseIcon,
-  FileChartColumnIcon,
-  MicroscopeIcon,
-  TestTubeIcon,
-  type LucideIcon,
-} from "lucide-react";
+import { DatabaseIcon, TestTubeIcon } from "lucide-react";
+import { LabChain } from "@/app/components/modules/lab/LabChain";
 import { useReturnFocus } from "@/app/components/common/use-return-focus";
 import type { SyncToolsProps } from "@/app/components/sync/extension";
 import { ToolCard } from "@/app/components/sync/ToolCard";
@@ -26,7 +18,6 @@ import {
   AlertDialogMedia,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { cn } from "@/lib/utils";
 
 const fmt = (n: number) => n.toLocaleString("id-ID");
 
@@ -127,7 +118,7 @@ export function ServiceRequestTools({ module, loading, sendBusy, setBusy, reload
           buttonRef.current = el;
         }}
       >
-        <LabChain />
+        <LabChain current="ServiceRequest" />
       </ToolCard>
 
       <AlertDialog open={pending !== null} onOpenChange={(o) => !o && setPending(null)}>
@@ -174,55 +165,5 @@ export function ServiceRequestTools({ module, loading, sendBusy, setBusy, reload
         </AlertDialogContent>
       </AlertDialog>
     </>
-  );
-}
-
-const CHAIN: readonly { label: string; hint: string; href: string | null; icon: LucideIcon }[] = [
-  { label: "ServiceRequest", hint: "dikirim di sini", href: null, icon: ClipboardPlusIcon },
-  { label: "Specimen", hint: "dibangun pemicu", href: "/specimen", icon: TestTubeIcon },
-  { label: "Observation", hint: "hasil lab", href: "/observation", icon: MicroscopeIcon },
-  { label: "DiagnosticReport", hint: "laporan lab", href: "/diagnostic-report", icon: FileChartColumnIcon },
-];
-
-/** Rantai lab: tiap tahap dibangun SIMGOS setelah tahap sebelumnya terkirim. */
-function LabChain() {
-  return (
-    <div className="space-y-1.5 pl-9.5">
-      <p className="text-xs text-muted-foreground">
-        Rantai lab — tiap tahap dibangun SIMGOS setelah tahap sebelumnya terkirim:
-      </p>
-      <ol aria-label="Rantai lab" className="flex flex-wrap items-center gap-1.5">
-        {CHAIN.map((s, i) => {
-          const Icon = s.icon;
-          const body = (
-            <>
-              <Icon aria-hidden className="size-3.5 shrink-0" />
-              <span className="font-medium">{s.label}</span>
-              <span className="text-muted-foreground">· {s.hint}</span>
-            </>
-          );
-          return (
-            <li key={s.label} className="flex items-center gap-1.5">
-              {s.href ? (
-                <Link
-                  href={s.href}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1 text-xs text-foreground underline-offset-2 outline-hidden hover:bg-accent hover:text-accent-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/80 dark:bg-input/30"
-                >
-                  {body}
-                </Link>
-              ) : (
-                <span
-                  aria-current="page"
-                  className={cn("inline-flex items-center gap-1.5 rounded-md bg-accent px-2 py-1 text-xs text-accent-foreground")}
-                >
-                  {body}
-                </span>
-              )}
-              {i < CHAIN.length - 1 && <ArrowRightIcon aria-hidden className="size-3 text-muted-foreground" />}
-            </li>
-          );
-        })}
-      </ol>
-    </div>
   );
 }

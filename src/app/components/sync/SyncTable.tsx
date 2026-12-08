@@ -294,6 +294,17 @@ function CellValue({ cell, required }: { cell: SyncCell; required?: string }) {
   if (cell.type === "status") return <EncounterStatusBadge value={cell.value} />;
   if (cell.type === "class") return <EncounterClassBadge value={cell.value} />;
   if (cell.type === "code" || cell.type === "nik") {
+    // Rujukan "<Kolom>/<uuid>" di kolom bernama sama (mis. ServiceRequest) →
+    // awalan berulang dibuang & UUID dipendekkan; nilai utuh tetap terbaca.
+    const ref = /^([A-Za-z]+)\/([0-9a-f]{8})([0-9a-f-]{28})$/i.exec(cell.value);
+    if (ref && ref[1] === cell.label) {
+      return (
+        <span className="relative font-mono text-xs text-muted-foreground" title={cell.value}>
+          <span aria-hidden className="whitespace-nowrap">{`${ref[2]}…`}</span>
+          <span className="sr-only">{`${ref[2]}${ref[3]}`}</span>
+        </span>
+      );
+    }
     return <span className="font-mono text-xs text-muted-foreground">{cell.value}</span>;
   }
   if (cell.type === "date" || cell.type === "datetime" || cell.type === "yymmdd") {

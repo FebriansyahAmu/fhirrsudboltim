@@ -368,7 +368,7 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
         type: "code",
         jsonPath: "$[0].reference",
       },
-      { col: "status", label: "Status", type: "code" },
+      // Kolom status dibuang (Fase 6i): 100% baris "available", tidak informatif.
       { col: "nopen", label: "No. Pendaftaran", type: "code" },
       { col: "receivedTime", label: "Diterima", type: "date" },
     ],

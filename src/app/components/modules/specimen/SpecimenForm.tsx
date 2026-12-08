@@ -1,677 +1,821 @@
-/**
- * components/modules/specimen/SpecimenForm.tsx
- *
- * Form input untuk resource Specimen (spesimen laboratorium).
- * Mendukung dua mode:
- *   - Form : field-by-field dengan validasi Yup + react-hook-form
- *   - Raw JSON : edit payload langsung (juga dipakai untuk autofill dari SIMGOS)
- *
- * Catatan khusus Specimen:
- *   - `identifier.system` memakai Org_id dari env; `assigner` = Organization/Org_id
- *   - `request` WAJIB — spesimen mengikuti ServiceRequest yang sudah TERKIRIM
- *   - `collection.extension` CollectorOrganization diisi dari Org_id (opsional)
- *
- * Pola konsisten dengan AllergyIntoleranceForm.tsx.
- */
-
 "use client";
 
-import { useForm, type Resolver } from "react-hook-form";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { MinusIcon, PencilLineIcon, SyringeIcon, WandSparklesIcon } from "lucide-react";
+import { Controller, useForm, useWatch, type FieldErrors, type Resolver } from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
-import { useEffect, useState } from "react";
-
 import {
+  NOTE_MAX,
   specimenFormSchema,
   specimenGetSchema,
+  type FastingCode,
   type SpecimenFormValues,
   type SpecimenGetValues,
 } from "@/app/lib/schemas/specimen.schema";
 import type { SpecimenPayload } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
+import { nowWallClock, wallClockToIso } from "@/app/lib/datetime-wita";
 import { safeJsonParse, safeJsonStringify } from "@/app/lib/utils/security";
+import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
+import { DateTimeField } from "@/app/components/modules/form/DateTimeField";
+import { FormField } from "@/app/components/modules/form/FormField";
+import { FormSection } from "@/app/components/modules/form/FormSection";
+import { ID_INPUT, countErrors, patchError } from "@/app/components/modules/form/form-utils";
+import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
+import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
+import { RefInput } from "@/app/components/modules/form/RefInput";
+import { SubmitBar } from "@/app/components/modules/form/SubmitBar";
+import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/form/types";
+import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { SpecimenDigest, digestSpecimen, useSpecimenDigest } from "./SpecimenDigest";
+import {
+  BLOOD_COLLECTION,
+  COLLECTOR_ORG_URL,
+  CUSTOM,
+  FASTING_OPTIONS,
+  FASTING_SYSTEM,
+  ORG_ID,
+  SNOMED_SYSTEM,
+  STATUS_HINT,
+  STATUS_OPTIONS,
+  TYPE_TEMPLATES,
+  fastingOf,
+  specimenIdSystem,
+  typeTemplateOf,
+} from "./specimen-options";
+
+const ENDPOINT = "/Specimen";
+const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
+const MONO = "font-mono text-xs md:text-xs";
+
+/** Nomor spesimen buatan form: "SPC" + jam dinding WITA (yyMMddHHmm) + 2 angka acak. */
+function generateSpecimenNo(random = false): string {
+  const digits = nowWallClock().replace(/\D/g, "").slice(2);
+  return `SPC${digits}${random ? String(Math.floor(Math.random() * 100)).padStart(2, "0") : ""}`;
+}
+
+/**
+ * Contoh payload — bentuk yang dikirim SIMGOS (sudah diterima Satu Sehat),
+ * ditambah data pengambilan opsional. Ganti referensinya sebelum kirim.
+ */
+const EXAMPLE_SPECIMEN = JSON.stringify(
+  {
+    resourceType: "Specimen",
+    identifier: [
+      {
+        system: specimenIdSystem(ORG_ID),
+        value: "SPC2612071020",
+        assigner: { reference: `Organization/${ORG_ID || "ORG_ID"}` },
+      },
+    ],
+    status: "available",
+    type: { coding: [{ system: SNOMED_SYSTEM, code: "119297000", display: "Blood specimen" }] },
+    collection: {
+      collectedDateTime: "2026-12-07T10:20:00+08:00",
+      method: { coding: [{ system: SNOMED_SYSTEM, ...BLOOD_COLLECTION }] },
+      fastingStatusCodeableConcept: {
+        coding: [{ system: FASTING_SYSTEM, code: "F", display: "Patient was fasting prior to the procedure." }],
+      },
+      extension: [{ url: COLLECTOR_ORG_URL, valueReference: { reference: `Organization/${ORG_ID || "ORG_ID"}` } }],
+    },
+    subject: { reference: "Patient/PXXXXXXXXXX", display: "Nama pasien" },
+    request: [{ reference: "ServiceRequest/SERVICEREQUEST_UUID" }],
+    receivedTime: "2026-12-07T10:35:00+08:00",
+  },
+  null,
+  2,
+);
+
+/** Contoh body PATCH — JSON Patch (RFC 6902), BUKAN resource Specimen. */
+const EXAMPLE_PATCH = JSON.stringify([{ op: "replace", path: "/status", value: "unavailable" }], null, 2);
 
 // ─────────────────────────────────────────────
-// Props
-// ─────────────────────────────────────────────
-
-/** Payload autofill dari panel SIMGOS (nonce memicu ulang meski JSON sama). */
-interface AutofillRaw {
-  json: string;
-  nonce: number;
-}
-
-interface SpecimenFormProps {
-  method: HttpMethod;
-  loading: boolean;
-  onSubmit: (params: {
-    payload?: SpecimenPayload;
-    resourceId?: string;
-    queryParams?: Record<string, string | undefined>;
-  }) => void;
-  autofillRaw?: AutofillRaw | null;
-}
-
-// ─────────────────────────────────────────────
-// Shared UI primitives
-// ─────────────────────────────────────────────
-
-interface FieldProps {
-  label: string;
-  required?: boolean;
-  hint?: string;
-  error?: string;
-  children: React.ReactNode;
-}
-
-function Field({ label, required, hint, error, children }: FieldProps) {
-  return (
-    <div className="space-y-1.5">
-      <label className="flex items-baseline gap-1.5 text-[12px] font-semibold text-slate-600">
-        {label}
-        {required && (
-          <span className="text-red-400 font-bold" aria-hidden="true">
-            *
-          </span>
-        )}
-        {hint && (
-          <span className="text-slate-400 font-normal text-[11px]">— {hint}</span>
-        )}
-      </label>
-      {children}
-      {error && (
-        <p className="flex items-center gap-1 text-[11px] text-red-600" role="alert">
-          <ErrorIcon />
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <div className="h-px flex-1 bg-slate-100" />
-        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest whitespace-nowrap">
-          {title}
-        </span>
-        <div className="h-px flex-1 bg-slate-100" />
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function ErrorIcon() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 11 11" fill="none" className="shrink-0">
-      <circle cx="5.5" cy="5.5" r="4.5" stroke="currentColor" strokeWidth="1.2" />
-      <path d="M5.5 3.5V5.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-      <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-    </svg>
-  );
-}
-
-function RefPrefix({ label }: { label: string }) {
-  return (
-    <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-[11px] text-slate-400 font-mono whitespace-nowrap">
-      {label}
-    </span>
-  );
-}
-
-const inputBase =
-  "w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-400/40 focus:border-teal-400 transition-all duration-150";
-const inputErr =
-  "w-full bg-white border border-red-300 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-red-300/40 focus:border-red-400 transition-all duration-150";
-function ic(hasError: boolean) {
-  return hasError ? inputErr : inputBase;
-}
-
-const SUBMIT_COLOR: Partial<Record<HttpMethod, string>> = {
-  GET: "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-200",
-  POST: "bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-200",
-  PUT: "bg-amber-600 hover:bg-amber-700 text-white shadow-sm shadow-amber-200",
-  PATCH: "bg-violet-600 hover:bg-violet-700 text-white shadow-sm shadow-violet-200",
-};
-
-function SubmitButton({
-  method,
-  loading,
-}: {
-  method: HttpMethod;
-  loading: boolean;
-}) {
-  const colorCls = loading
-    ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-    : (SUBMIT_COLOR[method] ?? "bg-slate-600 hover:bg-slate-700 text-white");
-  return (
-    <button
-      type="submit"
-      disabled={loading}
-      className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${colorCls}`}
-    >
-      {loading ? (
-        <>
-          <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          Mengirim...
-        </>
-      ) : (
-        <>
-          <span className="font-mono font-bold text-xs">{method}</span>
-          <span>/Specimen</span>
-        </>
-      )}
-    </button>
-  );
-}
-
-// ─────────────────────────────────────────────
-// GET form
+// GET
 // ─────────────────────────────────────────────
 
 function GetForm({
-  loading,
   onSubmit,
+  loading,
 }: {
+  onSubmit: (params: { queryParams?: Record<string, string | undefined>; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: {
-    resourceId?: string;
-    queryParams: Record<string, string | undefined>;
-  }) => void;
 }) {
   const {
     register,
     handleSubmit,
+    setError,
+    setFocus,
     formState: { errors },
   } = useForm<SpecimenGetValues>({
     resolver: yupResolver(specimenGetSchema) as unknown as Resolver<SpecimenGetValues>,
+    defaultValues: { specimenId: "", patientId: "", requestId: "" },
   });
 
   const onValid = (data: SpecimenGetValues) => {
+    if (!data.specimenId && !data.patientId && !data.requestId) {
+      setError("specimenId", { message: "Isi ID Specimen, atau cari dengan pasien / ServiceRequest" });
+      setFocus("specimenId");
+      return;
+    }
+    // ID diisi → ambil satu spesimen; parameter lain tidak berlaku.
+    if (data.specimenId) {
+      onSubmit({ resourceId: data.specimenId });
+      return;
+    }
     onSubmit({
-      resourceId: data.specimenId || undefined,
       queryParams: {
-        subject: data.patientId || undefined,
-        request: data.requestId || undefined,
-        collected: data.collected || undefined,
+        subject: data.patientId ? `Patient/${data.patientId}` : undefined,
+        request: data.requestId ? `ServiceRequest/${data.requestId}` : undefined,
       },
     });
   };
 
   return (
-    <form onSubmit={handleSubmit(onValid)} noValidate className="space-y-4">
-      <Section title="Parameter Pencarian">
-        <Field
-          label="ID Specimen"
-          hint="Opsional — kosongkan untuk pencarian"
-          error={errors.specimenId?.message}
+    <search aria-label="Cari Specimen" className="block">
+      <form onSubmit={handleSubmit(onValid)} noValidate className="@container/form space-y-5">
+        <FormSection
+          title="Parameter pencarian"
+          description="Isi ID untuk mengambil satu spesimen, atau cari semua spesimen milik pasien atau permintaan lab."
         >
-          <input
-            {...register("specimenId")}
-            type="text"
-            placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-            className={`${ic(!!errors.specimenId)} font-mono`}
-            autoComplete="off"
-          />
-        </Field>
-
-        <Field label="Patient ID" hint="subject" error={errors.patientId?.message}>
-          <input
-            {...register("patientId")}
-            type="text"
-            placeholder="mis. 100000030009"
-            className={`${ic(!!errors.patientId)} font-mono`}
-            autoComplete="off"
-          />
-        </Field>
-
-        <Field
-          label="ServiceRequest ID"
-          hint="request"
-          error={errors.requestId?.message}
-        >
-          <input
-            {...register("requestId")}
-            type="text"
-            placeholder="UUID ServiceRequest"
-            className={`${ic(!!errors.requestId)} font-mono`}
-            autoComplete="off"
-          />
-        </Field>
-
-        <Field
-          label="Tanggal Diambil"
-          hint="collected — YYYY-MM-DD"
-          error={errors.collected?.message}
-        >
-          <input
-            {...register("collected")}
-            type="date"
-            className={ic(!!errors.collected)}
-          />
-        </Field>
-      </Section>
-
-      <SubmitButton method="GET" loading={loading} />
-    </form>
+          <FormField
+            label="ID Specimen"
+            hint="Opsional — bila diisi, parameter lain diabaikan"
+            error={errors.specimenId?.message}
+          >
+            {(a) => (
+              <Input {...a} {...ID_INPUT} {...register("specimenId")} placeholder="UUID Specimen" className={MONO} />
+            )}
+          </FormField>
+          <div className="grid gap-3 @md/form:grid-cols-2">
+            <FormField label="Pasien" hint="subject" error={errors.patientId?.message}>
+              {(a) => <RefInput {...a} prefix="Patient/" {...register("patientId")} placeholder="ID IHS pasien" />}
+            </FormField>
+            <FormField label="ServiceRequest" hint="request" error={errors.requestId?.message}>
+              {(a) => (
+                <RefInput {...a} prefix="ServiceRequest/" {...register("requestId")} placeholder="UUID ServiceRequest" />
+              )}
+            </FormField>
+          </div>
+        </FormSection>
+        <SubmitBar method="GET" endpoint={ENDPOINT} loading={loading} />
+      </form>
+    </search>
   );
 }
 
 // ─────────────────────────────────────────────
-// Mutation form — POST / PUT / PATCH
+// POST / PUT / PATCH
 // ─────────────────────────────────────────────
+
+const TYPE_OPTIONS: readonly ChoiceOption[] = [
+  ...TYPE_TEMPLATES.map((t) => ({ value: t.key, label: t.label })),
+  { value: CUSTOM, label: "Isi sendiri", icon: PencilLineIcon },
+];
+
+const STATUS_CHOICES: readonly ChoiceOption<SpecimenFormValues["status"]>[] = STATUS_OPTIONS;
+
+const NONE = "none";
+const BLOOD = "blood";
+
+const METHOD_OPTIONS: readonly ChoiceOption[] = [
+  { value: NONE, label: "Tidak dicatat", icon: MinusIcon },
+  { value: BLOOD, label: "Pengambilan darah", icon: SyringeIcon },
+  { value: CUSTOM, label: "Isi sendiri", icon: PencilLineIcon },
+];
+
+const FASTING_CHOICES: readonly ChoiceOption<FastingCode | typeof NONE>[] = [
+  { value: NONE, label: "Tidak dicatat", icon: MinusIcon },
+  ...FASTING_OPTIONS.map((f) => ({ value: f.value, label: f.label })),
+];
+
+type Values = Partial<SpecimenFormValues>;
+
+/**
+ * Rakit payload dari isian. Toleran terhadap isian belum lengkap (dipakai juga
+ * untuk ringkasan langsung) — validasi tetap di skema sebelum kirim.
+ */
+function buildPayload(data: Values, method: HttpMethod): SpecimenPayload {
+  const t = (v: string | undefined) => (v ?? "").trim();
+  const id = t(data.specimenId);
+  const no = t(data.identifierValue);
+  const patient = t(data.subjectPatientId);
+  const patientName = t(data.subjectDisplay);
+  const request = t(data.requestId);
+  const received = wallClockToIso(data.receivedTime);
+  const note = t(data.note);
+
+  let collection: SpecimenPayload["collection"];
+  if (data.collectionSet) {
+    const collected = wallClockToIso(data.collectedTime);
+    const methodCode = t(data.methodCode);
+    const fasting = fastingOf(data.fasting);
+    const collector = t(data.collectorId);
+    const collectorName = t(data.collectorDisplay);
+    collection = {
+      ...(collected ? { collectedDateTime: collected } : {}),
+      ...(collector
+        ? { collector: { reference: `Practitioner/${collector}`, ...(collectorName ? { display: collectorName } : {}) } }
+        : {}),
+      ...(methodCode
+        ? { method: { coding: [{ system: SNOMED_SYSTEM, code: methodCode, display: t(data.methodDisplay) }] } }
+        : {}),
+      ...(fasting
+        ? { fastingStatusCodeableConcept: { coding: [{ system: FASTING_SYSTEM, code: fasting.value, display: fasting.display }] } }
+        : {}),
+      // Organisasi pengambil = RS sendiri (ekstensi Satu Sehat).
+      ...(ORG_ID ? { extension: [{ url: COLLECTOR_ORG_URL, valueReference: { reference: `Organization/${ORG_ID}` } }] } : {}),
+    };
+  }
+
+  return {
+    resourceType: "Specimen",
+    // PUT: id di body wajib sama dengan id di URL.
+    ...(method === "PUT" && id ? { id } : {}),
+    ...(no
+      ? {
+          identifier: [
+            {
+              system: specimenIdSystem(ORG_ID),
+              value: no,
+              ...(ORG_ID ? { assigner: { reference: `Organization/${ORG_ID}` } } : {}),
+            },
+          ],
+        }
+      : {}),
+    status: data.status ?? "available",
+    type: { coding: [{ system: SNOMED_SYSTEM, code: t(data.typeCode), display: t(data.typeDisplay) }] },
+    ...(collection ? { collection } : {}),
+    subject: { reference: patient ? `Patient/${patient}` : "", ...(patientName ? { display: patientName } : {}) },
+    ...(request ? { request: [{ reference: `ServiceRequest/${request}` }] } : {}),
+    ...(received ? { receivedTime: received } : {}),
+    ...(note ? { note: [{ text: note }] } : {}),
+  };
+}
 
 function MutationForm({
   method,
-  loading,
   onSubmit,
+  loading,
   autofillRaw,
 }: {
   method: HttpMethod;
+  onSubmit: (params: { payload: SpecimenPayload | unknown[]; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: { payload: SpecimenPayload; resourceId?: string }) => void;
-  autofillRaw?: AutofillRaw | null;
+  autofillRaw?: AutofillRaw;
 }) {
-  const [mode, setMode] = useState<"form" | "raw">("form");
-  const [rawJson, setRawJson] = useState("");
+  const isPatch = method === "PATCH";
+  const needsId = method === "PUT" || isPatch;
+  const collectionSwitchId = useId();
+
+  const [mode, setMode] = useState<PayloadMode>("form");
+  const [rawJson, setRawJson] = useState(EXAMPLE_SPECIMEN);
+  const [patchJson, setPatchJson] = useState(EXAMPLE_PATCH);
+  const [rawId, setRawId] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
+  const [rawIdError, setRawIdError] = useState<string | null>(null);
+  // "Isi sendiri" dipilih tanpa kode → tetap tampak terpilih.
+  const [customType, setCustomType] = useState(false);
+  const [customMethod, setCustomMethod] = useState(false);
+  const rawRef = useRef<HTMLTextAreaElement>(null);
+  const rawIdRef = useRef<HTMLInputElement>(null);
 
-  // Autofill dari panel SIMGOS → buka mode Raw JSON + isi payload.
+  const rawDigest = useSpecimenDigest(mode === "raw" && !isPatch ? rawJson : "");
+
+  // Autofill dari panel SIMGOS → pindah ke JSON mentah & isi payload.
   useEffect(() => {
-    if (autofillRaw && autofillRaw.json) {
-      setMode("raw");
-      setRawJson(autofillRaw.json);
-      setRawError(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!autofillRaw?.json) return;
+    const parsed = safeJsonParse(autofillRaw.json);
+    setMode("raw");
+    setRawJson(autofillRaw.json);
+    setRawError(null);
+    setRawIdError(null);
+    const id = parsed && typeof parsed === "object" ? (parsed as { id?: unknown }).id : null;
+    setRawId(typeof id === "string" ? id : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya saat nonce berganti
   }, [autofillRaw?.nonce]);
-
-  const needsId = method === "PUT" || method === "PATCH";
-  const now = new Date().toISOString().slice(0, 16);
 
   const {
     register,
+    control,
     handleSubmit,
     getValues,
-    formState: { errors },
+    setValue,
+    setError,
+    setFocus,
+    trigger,
+    formState: { errors, submitCount },
   } = useForm<SpecimenFormValues>({
-    resolver: yupResolver(
-      specimenFormSchema,
-    ) as unknown as Resolver<SpecimenFormValues>,
+    resolver: yupResolver(specimenFormSchema) as unknown as Resolver<SpecimenFormValues>,
     defaultValues: {
       specimenId: "",
-      identifierValue: "00001",
+      identifierValue: generateSpecimenNo(),
       status: "available",
       typeCode: "119297000",
       typeDisplay: "Blood specimen",
+      receivedTime: nowWallClock(),
+      collectionSet: false,
+      collectedTime: "",
+      methodCode: "",
+      methodDisplay: "",
+      fasting: "",
+      collectorId: "",
+      collectorDisplay: "",
       subjectPatientId: "",
       subjectDisplay: "",
-      requestServiceRequestId: "",
-      collectedDateTime: now,
-      receivedTime: now,
+      requestId: "",
+      note: "",
     },
   });
 
-  const buildPayload = (data: SpecimenFormValues): SpecimenPayload => {
-    const orgId = process.env.NEXT_PUBLIC_SATU_SEHAT_ORG_ID ?? "ORG_ID_NOT_SET";
+  const watched = useWatch({ control }) as Values;
+  const { typeCode, methodCode, collectionSet, status, note, fasting } = watched;
+  const activeType = typeTemplateOf(typeCode);
+  const typeValue = activeType?.key ?? (customType || (typeCode ?? "").trim() ? CUSTOM : "");
+  const methodValue =
+    (methodCode ?? "").trim() === BLOOD_COLLECTION.code && !customMethod
+      ? BLOOD
+      : customMethod || (methodCode ?? "").trim()
+        ? CUSTOM
+        : NONE;
+  const formDigest = useMemo(
+    () => (mode === "form" ? digestSpecimen(buildPayload(watched, method) as unknown as Record<string, unknown>) : null),
+    [mode, watched, method],
+  );
 
-    const payload: SpecimenPayload = {
-      resourceType: "Specimen",
-      identifier: [
-        {
-          system: `http://sys-ids.kemkes.go.id/specimen/${orgId}`,
-          use: "official",
-          value: data.identifierValue,
-          assigner: { reference: `Organization/${orgId}` },
-        },
-      ],
-      status: data.status,
-      type: {
-        coding: [
-          {
-            system: "http://snomed.info/sct",
-            code: data.typeCode,
-            display: data.typeDisplay,
-          },
-        ],
-      },
-      subject: {
-        reference: `Patient/${data.subjectPatientId}`,
-        display: data.subjectDisplay,
-      },
-      request: [
-        { reference: `ServiceRequest/${data.requestServiceRequestId}` },
-      ],
-    };
+  const revalidate = (...names: (keyof SpecimenFormValues)[]) => {
+    if (submitCount > 0) void trigger(names);
+  };
+  const opts = { shouldDirty: true } as const;
 
-    if (data.collectedDateTime) {
-      payload.collection = {
-        collectedDateTime: new Date(data.collectedDateTime).toISOString(),
-        extension: [
-          {
-            url: "https://fhir.kemkes.go.id/r4/StructureDefinition/CollectorOrganization",
-            valueReference: { reference: `Organization/${orgId}` },
-          },
-        ],
-      };
+  const applyType = (key: string) => {
+    if (key === CUSTOM) {
+      setCustomType(true);
+      setValue("typeCode", "", opts);
+      setValue("typeDisplay", "", opts);
+    } else {
+      const tpl = TYPE_TEMPLATES.find((x) => x.key === key);
+      if (!tpl) return;
+      setCustomType(false);
+      setValue("typeCode", tpl.code, opts);
+      setValue("typeDisplay", tpl.display, opts);
     }
+    revalidate("typeCode", "typeDisplay");
+  };
 
-    if (data.receivedTime) {
-      payload.receivedTime = new Date(data.receivedTime).toISOString();
+  const applyMethod = (key: string) => {
+    setCustomMethod(key === CUSTOM);
+    if (key === BLOOD) {
+      setValue("methodCode", BLOOD_COLLECTION.code, opts);
+      setValue("methodDisplay", BLOOD_COLLECTION.display, opts);
+    } else {
+      setValue("methodCode", "", opts);
+      setValue("methodDisplay", "", opts);
     }
-
-    return payload;
+    revalidate("methodCode", "methodDisplay");
   };
 
   const onValidForm = (data: SpecimenFormValues) => {
-    onSubmit({
-      payload: buildPayload(data),
-      resourceId: needsId ? data.specimenId || undefined : undefined,
-    });
+    if (method === "PUT" && !data.specimenId) {
+      setError("specimenId", { message: "ID Specimen wajib untuk PUT" });
+      setFocus("specimenId");
+      return;
+    }
+    onSubmit({ payload: buildPayload(data, method), resourceId: method === "PUT" ? data.specimenId : undefined });
   };
 
-  const handleRawSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = safeJsonParse(rawJson);
-    if (!parsed) {
-      setRawError("JSON tidak valid. Periksa format payload Anda.");
+  const handleRawSubmit = () => {
+    const text = isPatch ? patchJson : rawJson;
+    const parsed = safeJsonParse(text);
+    let error: string | null = null;
+    if (parsed === null || typeof parsed !== "object") {
+      error = "JSON tidak valid. Periksa tanda kutip, koma, dan kurung.";
+    } else if (isPatch) {
+      error = patchError(parsed);
+    } else if (Array.isArray(parsed) || (parsed as { resourceType?: unknown }).resourceType !== "Specimen") {
+      error = "Payload harus berupa objek dengan \"resourceType\": \"Specimen\". Untuk JSON Patch, pilih metode PATCH.";
+    }
+    if (error) {
+      setRawError(error);
+      rawRef.current?.focus();
       return;
     }
     setRawError(null);
-    onSubmit({ payload: parsed as SpecimenPayload });
+    // PUT/PATCH butuh ID di URL: dari isian, atau (PUT) dari `id` di payload.
+    const fromBody =
+      !isPatch && typeof (parsed as { id?: unknown }).id === "string" ? (parsed as { id: string }).id : "";
+    const id = rawId.trim() || fromBody;
+    if (needsId && !id) {
+      setRawIdError(`ID Specimen wajib untuk ${method}`);
+      rawIdRef.current?.focus();
+      return;
+    }
+    setRawIdError(null);
+    onSubmit({ payload: parsed as SpecimenPayload | unknown[], resourceId: needsId ? id : undefined });
   };
 
   const syncRaw = () => {
-    setRawJson(safeJsonStringify(buildPayload(getValues())));
+    setRawJson(safeJsonStringify(buildPayload(getValues(), method)));
+    setRawError(null);
   };
+
+  const errorCount = countErrors(errors as FieldErrors);
+  const endpoint = needsId ? `${ENDPOINT}/{id}` : ENDPOINT;
+  const noteLength = (note ?? "").length;
+
+  const idField = (
+    <FormField
+      label="ID Specimen"
+      required
+      hint={isPatch ? UUID_HINT : "Diambil dari “id” di payload bila dikosongkan"}
+      error={rawIdError ?? undefined}
+    >
+      {(a) => (
+        <Input
+          {...a}
+          {...ID_INPUT}
+          ref={rawIdRef}
+          value={rawId}
+          onChange={(e) => {
+            setRawId(e.target.value);
+            setRawIdError(null);
+          }}
+          placeholder="UUID Specimen"
+          className={MONO}
+        />
+      )}
+    </FormField>
+  );
+
+  // PATCH: hanya JSON Patch — form tidak berlaku.
+  if (isPatch) {
+    return (
+      <form
+        noValidate
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleRawSubmit();
+        }}
+      >
+        <p className="text-xs text-pretty text-muted-foreground">
+          PATCH Satu Sehat memakai <span className="font-medium text-foreground">JSON Patch</span> (RFC 6902): array
+          operasi yang hanya mengubah bagian tertentu, mis. <code className="font-mono text-[11px]">replace /status</code>{" "}
+          menjadi Tidak tersedia.
+        </p>
+        {idField}
+        <RawJsonEditor
+          ref={rawRef}
+          label="JSON Patch"
+          value={patchJson}
+          onChange={(v) => {
+            setPatchJson(v);
+            setRawError(null);
+          }}
+          error={rawError}
+          placeholder='[{ "op": "replace", "path": "/status", "value": "unavailable" }]'
+          hint="Operasi: add, remove, replace, move, copy, test. Path diawali “/”, mis. /status, /receivedTime, atau /note/0/text."
+        />
+        <SubmitBar method={method} endpoint={endpoint} loading={loading} />
+      </form>
+    );
+  }
 
   return (
     <div className="space-y-4">
-      {/* Mode toggle */}
-      <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1 w-fit">
-        {(["form", "raw"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setMode(m)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              mode === m
-                ? "bg-white text-slate-800 shadow-sm"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            {m === "form" ? "🧩 Form" : "{ } Raw JSON"}
-          </button>
-        ))}
-      </div>
+      <PayloadModeToggle value={mode} onChange={setMode} />
 
-      {/* ── Form mode ── */}
-      {mode === "form" && (
-        <form onSubmit={handleSubmit(onValidForm)} noValidate className="space-y-4">
-          {needsId && (
-            <Section title="Identifikasi">
-              <Field label="ID Specimen" required error={errors.specimenId?.message}>
-                <input
-                  {...register("specimenId")}
-                  type="text"
-                  placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                  className={`${ic(!!errors.specimenId)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-            </Section>
+      {mode === "form" ? (
+        <form onSubmit={handleSubmit(onValidForm)} noValidate className="@container/form space-y-5">
+          {method === "PUT" && (
+            <FormSection title="Identifikasi">
+              <FormField label="ID Specimen" required hint={UUID_HINT} error={errors.specimenId?.message}>
+                {(a) => (
+                  <Input {...a} {...ID_INPUT} {...register("specimenId")} placeholder="UUID Specimen" className={MONO} />
+                )}
+              </FormField>
+            </FormSection>
           )}
 
-          <Section title="Identitas Spesimen">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Nomor Spesimen"
-                required
-                hint="identifier"
-                error={errors.identifierValue?.message}
-              >
-                <div className="flex">
-                  <span
-                    className="flex items-center px-2.5 bg-teal-50 border border-r-0 border-teal-200 rounded-l-xl text-[10px] text-teal-600 font-mono whitespace-nowrap max-w-45 truncate"
-                    title="sys-ids.kemkes.go.id/specimen/{ORG_ID}"
-                  >
-                    …/specimen/…
-                  </span>
-                  <input
-                    {...register("identifierValue")}
-                    type="text"
-                    placeholder="00001"
-                    className={`${ic(!!errors.identifierValue)} rounded-l-none border-l-0 font-mono`}
-                    autoComplete="off"
-                  />
-                </div>
-              </Field>
-
-              <Field label="Status" required error={errors.status?.message}>
-                <select {...register("status")} className={ic(!!errors.status)}>
-                  <option value="available">Available — tersedia</option>
-                  <option value="unavailable">Unavailable — tidak tersedia</option>
-                  <option value="unsatisfactory">
-                    Unsatisfactory — tidak memenuhi syarat
-                  </option>
-                  <option value="entered-in-error">Entered in Error</option>
-                </select>
-              </Field>
-            </div>
-          </Section>
-
-          <Section title="Jenis Spesimen (SNOMED CT)">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Kode SNOMED" required error={errors.typeCode?.message}>
-                <input
-                  {...register("typeCode")}
-                  type="text"
-                  placeholder="119297000"
-                  className={`${ic(!!errors.typeCode)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-
-              <Field
-                label="Nama Jenis"
-                required
-                error={errors.typeDisplay?.message}
-              >
-                <input
-                  {...register("typeDisplay")}
-                  type="text"
-                  placeholder="Blood specimen"
-                  className={ic(!!errors.typeDisplay)}
-                />
-              </Field>
-            </div>
-            <p className="text-[11px] text-slate-400">
-              Umum: 119297000 Blood · 119294007 Dried blood · 122575003 Urine ·
-              119334006 Sputum · 119339001 Stool
-            </p>
-          </Section>
-
-          <Section title="Referensi">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Patient ID"
-                required
-                error={errors.subjectPatientId?.message}
-              >
-                <div className="flex">
-                  <RefPrefix label="Patient/" />
-                  <input
-                    {...register("subjectPatientId")}
-                    type="text"
-                    placeholder="100000030009"
-                    className={`${ic(!!errors.subjectPatientId)} rounded-l-none border-l-0 font-mono`}
-                    autoComplete="off"
-                  />
-                </div>
-              </Field>
-
-              <Field
-                label="Nama Pasien"
-                required
-                error={errors.subjectDisplay?.message}
-              >
-                <input
-                  {...register("subjectDisplay")}
-                  type="text"
-                  placeholder="Nama lengkap pasien"
-                  className={ic(!!errors.subjectDisplay)}
-                />
-              </Field>
-            </div>
-
-            <Field
-              label="ServiceRequest ID"
+          <FormSection
+            title="Spesimen"
+            description="SIMGOS mengirim semua spesimen sebagai Darah dengan status Tersedia. Jenis lain memakai kode SNOMED CT standar."
+          >
+            <FormField
+              label="No. spesimen"
               required
-              hint="permintaan lab yang SUDAH terkirim"
-              error={errors.requestServiceRequestId?.message}
+              hint="identifier — nomor lokal RS, mis. nomor tindakan lab"
+              error={errors.identifierValue?.message}
             >
-              <div className="flex">
-                <RefPrefix label="ServiceRequest/" />
-                <input
-                  {...register("requestServiceRequestId")}
-                  type="text"
-                  placeholder="UUID ServiceRequest"
-                  className={`${ic(!!errors.requestServiceRequestId)} rounded-l-none border-l-0 font-mono`}
-                  autoComplete="off"
-                />
-              </div>
-            </Field>
-          </Section>
-
-          <Section title="Waktu">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="Waktu Pengambilan"
-                hint="collectedDateTime — opsional"
-                error={errors.collectedDateTime?.message}
-              >
-                <input
-                  {...register("collectedDateTime")}
-                  type="datetime-local"
-                  className={ic(!!errors.collectedDateTime)}
-                />
-              </Field>
-
-              <Field
-                label="Waktu Diterima Lab"
-                hint="receivedTime — opsional"
-                error={errors.receivedTime?.message}
-              >
-                <input
-                  {...register("receivedTime")}
-                  type="datetime-local"
-                  className={ic(!!errors.receivedTime)}
-                />
-              </Field>
-            </div>
-          </Section>
-
-          <SubmitButton method={method} loading={loading} />
-        </form>
-      )}
-
-      {/* ── Raw JSON mode ── */}
-      {mode === "raw" && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium">
-              Raw JSON Payload
-            </span>
-            <button
-              type="button"
-              onClick={syncRaw}
-              className="text-[11px] text-teal-600 hover:text-teal-800 font-medium transition-colors"
-            >
-              ↩ Sync dari form
-            </button>
-          </div>
-
-          <form onSubmit={handleRawSubmit} className="space-y-2">
-            <textarea
-              value={rawJson}
-              onChange={(e) => {
-                setRawJson(e.target.value);
-                setRawError(null);
-              }}
-              rows={20}
-              placeholder='{"resourceType": "Specimen", ...}'
-              className={`w-full bg-slate-50 border rounded-xl px-4 py-3 text-xs font-mono text-slate-700 leading-relaxed resize-none focus:outline-none focus:ring-2 transition-all ${
-                rawError
-                  ? "border-red-300 focus:ring-red-300/40 focus:border-red-400"
-                  : "border-slate-200 focus:ring-teal-400/40 focus:border-teal-400"
-              }`}
-              spellCheck={false}
-              aria-label="Raw JSON payload Specimen"
-            />
-
-            {rawError && (
-              <p className="flex items-center gap-1 text-[11px] text-red-600" role="alert">
-                <ErrorIcon />
-                {rawError}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all ${
-                loading
-                  ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-                  : (SUBMIT_COLOR[method] ??
-                    "bg-slate-600 text-white hover:bg-slate-700")
-              }`}
-            >
-              {loading ? (
-                <>
-                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Mengirim...
-                </>
-              ) : (
-                <>
-                  <span className="font-mono font-bold text-xs">{method}</span>
-                  /Specimen
-                </>
+              {(a) => (
+                <InputGroup>
+                  <InputGroupInput
+                    {...a}
+                    {...ID_INPUT}
+                    {...register("identifierValue")}
+                    placeholder="No. spesimen"
+                    className={MONO}
+                  />
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton
+                      size="xs"
+                      aria-label="Buat No. spesimen"
+                      onClick={() => {
+                        setValue("identifierValue", generateSpecimenNo(true), opts);
+                        revalidate("identifierValue");
+                      }}
+                    >
+                      <WandSparklesIcon aria-hidden data-icon="inline-start" />
+                      Buat nomor
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                </InputGroup>
               )}
-            </button>
-          </form>
-        </div>
+            </FormField>
+            <FormField label="Jenis spesimen" hint={activeType?.hint}>
+              {(a) => <ChoiceField {...a} variant="pills" options={TYPE_OPTIONS} value={typeValue} onChange={applyType} />}
+            </FormField>
+            <div className="grid gap-3 @md/form:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]">
+              <FormField label="Kode · SNOMED" required hint="6–18 digit" error={errors.typeCode?.message}>
+                {(a) => (
+                  <Input
+                    {...a}
+                    {...ID_INPUT}
+                    {...register("typeCode")}
+                    inputMode="numeric"
+                    placeholder="Kode SNOMED CT"
+                    className={MONO}
+                  />
+                )}
+              </FormField>
+              <FormField label="Nama jenis" required hint="Display resmi, bahasa Inggris" error={errors.typeDisplay?.message}>
+                {(a) => <Input {...a} {...register("typeDisplay")} autoComplete="off" placeholder="mis. Blood specimen" />}
+              </FormField>
+            </div>
+            <Controller
+              control={control}
+              name="status"
+              render={({ field }) => (
+                <FormField label="Status" required hint={status ? STATUS_HINT[status] : undefined} error={errors.status?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      variant="pills"
+                      options={STATUS_CHOICES}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
+              )}
+            />
+          </FormSection>
+
+          <FormSection
+            title="Waktu & pengambilan"
+            description="Jam dalam WITA. Data pengambilan opsional — SIMGOS tidak mengisinya dan Satu Sehat tetap menerima."
+          >
+            <Controller
+              control={control}
+              name="receivedTime"
+              render={({ field }) => (
+                <FormField label="Diterima lab" required hint="receivedTime" error={errors.receivedTime?.message}>
+                  {(a) => (
+                    <DateTimeField
+                      {...a}
+                      ref={field.ref}
+                      value={field.value}
+                      onChange={(v) => {
+                        field.onChange(v);
+                        revalidate("collectedTime");
+                      }}
+                      onBlur={field.onBlur}
+                      className="@md/form:max-w-80"
+                    />
+                  )}
+                </FormField>
+              )}
+            />
+            <Controller
+              control={control}
+              name="collectionSet"
+              render={({ field }) => (
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id={collectionSwitchId}
+                    ref={field.ref}
+                    size="sm"
+                    checked={field.value}
+                    onBlur={field.onBlur}
+                    onCheckedChange={(on) => {
+                      field.onChange(on);
+                      // Mulai dari waktu diterima agar tidak memilih dari kosong.
+                      if (on && !getValues("collectedTime")) setValue("collectedTime", getValues("receivedTime"));
+                      revalidate("collectedTime", "methodCode", "methodDisplay");
+                    }}
+                  />
+                  <Label htmlFor={collectionSwitchId} className="text-xs font-normal">
+                    Catat data pengambilan <span className="text-muted-foreground">(collection)</span>
+                  </Label>
+                </div>
+              )}
+            />
+            {/* Tetap dipasang (hanya disembunyikan) → urutan fokus galat = urutan tampilan. */}
+            <div hidden={!collectionSet} className="space-y-3 rounded-lg bg-muted/40 p-3 dark:bg-input/20">
+              <Controller
+                control={control}
+                name="collectedTime"
+                render={({ field }) => (
+                  <FormField
+                    label="Waktu ambil"
+                    required
+                    hint="collectedDateTime — tidak setelah waktu diterima"
+                    error={errors.collectedTime?.message}
+                  >
+                    {(a) => (
+                      <DateTimeField
+                        {...a}
+                        ref={field.ref}
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                        className="@md/form:max-w-80"
+                      />
+                    )}
+                  </FormField>
+                )}
+              />
+              <FormField label="Metode" hint="method · SNOMED CT">
+                {(a) => (
+                  <ChoiceField {...a} variant="pills" options={METHOD_OPTIONS} value={methodValue} onChange={applyMethod} />
+                )}
+              </FormField>
+              <div hidden={methodValue !== CUSTOM} className="grid gap-3 @md/form:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]">
+                <FormField label="Kode metode" hint="6–18 digit" error={errors.methodCode?.message}>
+                  {(a) => (
+                    <Input
+                      {...a}
+                      {...ID_INPUT}
+                      {...register("methodCode")}
+                      inputMode="numeric"
+                      placeholder="Kode SNOMED CT"
+                      className={MONO}
+                    />
+                  )}
+                </FormField>
+                <FormField label="Nama metode" error={errors.methodDisplay?.message}>
+                  {(a) => <Input {...a} {...register("methodDisplay")} autoComplete="off" placeholder="mis. Urine specimen collection" />}
+                </FormField>
+              </div>
+              <Controller
+                control={control}
+                name="fasting"
+                render={({ field }) => (
+                  <FormField
+                    label="Status puasa"
+                    hint={fasting ? `HL7 v2-0916 ${fasting}` : "Penting untuk gula darah & lipid"}
+                    error={errors.fasting?.message}
+                  >
+                    {(a) => (
+                      <ChoiceField
+                        {...a}
+                        ref={field.ref}
+                        variant="pills"
+                        options={FASTING_CHOICES}
+                        value={field.value || NONE}
+                        onChange={(v) => field.onChange(v === NONE ? "" : v)}
+                        onBlur={field.onBlur}
+                      />
+                    )}
+                  </FormField>
+                )}
+              />
+              <div className="grid gap-3 @md/form:grid-cols-2">
+                <FormField label="Pengambil" hint="Opsional — nakes" error={errors.collectorId?.message}>
+                  {(a) => <RefInput {...a} prefix="Practitioner/" {...register("collectorId")} placeholder="ID IHS nakes" />}
+                </FormField>
+                <FormField label="Nama pengambil" hint="Opsional" error={errors.collectorDisplay?.message}>
+                  {(a) => <Input {...a} {...register("collectorDisplay")} autoComplete="off" placeholder="Nama nakes" />}
+                </FormField>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Organisasi pengambil (ekstensi CollectorOrganization) diisi otomatis dengan RS ini
+                {ORG_ID ? (
+                  <>
+                    {" "}
+                    — <code className="font-mono text-[11px]">Organization/{ORG_ID}</code>.
+                  </>
+                ) : (
+                  " bila ID organisasi sudah diatur."
+                )}
+              </p>
+            </div>
+          </FormSection>
+
+          <FormSection title="Referensi">
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField label="Pasien" required error={errors.subjectPatientId?.message}>
+                {(a) => <RefInput {...a} prefix="Patient/" {...register("subjectPatientId")} placeholder="ID IHS pasien" />}
+              </FormField>
+              <FormField label="Nama pasien" hint="Opsional" error={errors.subjectDisplay?.message}>
+                {(a) => <Input {...a} {...register("subjectDisplay")} autoComplete="off" placeholder="Nama lengkap" />}
+              </FormField>
+            </div>
+            <FormField
+              label="ServiceRequest"
+              required
+              hint="Permintaan lab yang sudah terkirim — UUID dari Satu Sehat"
+              error={errors.requestId?.message}
+            >
+              {(a) => (
+                <RefInput {...a} prefix="ServiceRequest/" {...register("requestId")} placeholder="UUID ServiceRequest" />
+              )}
+            </FormField>
+            <FormField
+              label="Catatan"
+              hint={
+                <span className={cn("tabular-nums", noteLength > NOTE_MAX && "text-destructive")}>
+                  Opsional · {noteLength.toLocaleString("id-ID")}/{NOTE_MAX.toLocaleString("id-ID")} karakter
+                </span>
+              }
+              error={errors.note?.message}
+            >
+              {(a) => (
+                <Textarea
+                  {...a}
+                  {...register("note")}
+                  placeholder="mis. Sampel sedikit hemolisis"
+                  className="max-h-48 min-h-16"
+                />
+              )}
+            </FormField>
+          </FormSection>
+
+          <SpecimenDigest digest={formDigest} />
+
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {submitCount > 0 && errorCount > 0 ? (
+              <span className="text-destructive">{errorCount} isian perlu diperbaiki</span>
+            ) : (
+              <>
+                Kolom bertanda <span className="text-destructive">*</span> wajib diisi
+              </>
+            )}
+          </SubmitBar>
+        </form>
+      ) : (
+        <form
+          noValidate
+          className="@container/form space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleRawSubmit();
+          }}
+        >
+          {needsId && idField}
+          <SpecimenDigest digest={rawDigest.digest} problem={rawDigest.problem} />
+          <RawJsonEditor
+            ref={rawRef}
+            value={rawJson}
+            onChange={(v) => {
+              setRawJson(v);
+              setRawError(null);
+            }}
+            error={rawError}
+            placeholder='{ "resourceType": "Specimen", … }'
+            onSyncFromForm={syncRaw}
+          />
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {rawDigest.digest && rawDigest.digest.warnings.length > 0 && (
+              <span className="text-warning">{rawDigest.digest.warnings.length} peringatan — lihat ringkasan di atas</span>
+            )}
+          </SubmitBar>
+        </form>
       )}
     </div>
   );
 }
 
 // ─────────────────────────────────────────────
-// Komponen utama — routing ke GET atau Mutation form
+// Komponen utama
 // ─────────────────────────────────────────────
 
-export default function SpecimenForm({
-  method,
-  loading,
-  onSubmit,
-  autofillRaw,
-}: SpecimenFormProps) {
+export default function SpecimenForm({ method, onSubmit, loading, autofillRaw }: ResourceFormProps<SpecimenPayload>) {
   if (method === "GET") {
     return <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />;
   }
-
   return (
     <MutationForm
       method={method}
       loading={loading}
-      onSubmit={(params) => onSubmit(params)}
+      // JSON Patch (array) dikirim apa adanya sebagai body PATCH.
+      onSubmit={(params) => onSubmit(params as { payload: SpecimenPayload; resourceId?: string })}
       autofillRaw={autofillRaw}
     />
   );

@@ -534,7 +534,11 @@ export type SpecimenStatus =
 
 export interface SpecimenCollection {
   collectedDateTime?: string;
+  /** Nakes pengambil spesimen. */
+  collector?: FhirReference;
   method?: FhirCodeableConcept;
+  /** Status puasa (HL7 v2-0916: F, NF, NG, FNA). */
+  fastingStatusCodeableConcept?: FhirCodeableConcept;
   /** Ekstensi (mis. CollectorOrganization). */
   extension?: unknown[];
 }
@@ -553,6 +557,7 @@ export interface SpecimenPayload {
   request?: FhirReference[];
   receivedTime?: string;
   collection?: SpecimenCollection;
+  note?: { text: string }[];
   /** Ekstensi tingkat resource (mis. TransportedTime). */
   extension?: unknown[];
 }
