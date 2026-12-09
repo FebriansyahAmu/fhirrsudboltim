@@ -1173,6 +1173,9 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     keyLabel: "No. Penyerahan",
     readyFlag: "send",
     orderCol: "refId",
+    // Status selalu `completed` & No. Pendaftaran sudah ada di kunci → diganti
+    // frekuensi (jadwal SELALU terisi dari signa, periode selalu 1 hari) dan
+    // keterangan (teks aturan pakai — kosong ±60%, tidak wajib).
     columns: [
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
       {
@@ -1181,10 +1184,30 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
         type: "text",
         jsonPath: "$.display",
       },
-      { col: "dosage", label: "Aturan Pakai", type: "text", jsonPath: "$[0].text" },
-      { col: "status", label: "Status", type: "code" },
-      { col: "nopen", label: "No. Pendaftaran", type: "code" },
-      { col: "effectiveDateTime", label: "Tanggal", type: "date" },
+      {
+        col: "dosage",
+        label: "Frekuensi",
+        type: "text",
+        jsonPath: "$[0].timing.repeat.frequency",
+        valueMap: {
+          null: "",
+          "0": "0× (signa kosong)",
+          "1": "1× sehari",
+          "2": "2× sehari",
+          "3": "3× sehari",
+          "4": "4× sehari",
+          "5": "5× sehari",
+          "6": "6× sehari",
+        },
+      },
+      {
+        col: "dosage",
+        label: "Keterangan",
+        type: "text",
+        jsonPath: "$[0].text",
+        valueMap: { null: "" },
+      },
+      { col: "effectiveDateTime", label: "Tgl. pakai", type: "date" },
     ],
     dateKey: { kind: "yymmdd-prefix", keyLength: 10, col: "nopen" },
     // Dua dependensi — Medication & Encounter (context).

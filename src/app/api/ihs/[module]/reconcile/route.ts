@@ -17,6 +17,8 @@
 //     (checkMedicationRequest); tanpa aksi tulis.
 //   • module=medication-dispense + action=check → BACA saja
 //     (checkMedicationDispense: SIMGOS + log kirim); tanpa aksi tulis.
+//   • module=medication-statement + action=check → BACA saja
+//     (checkMedicationStatement: SIMGOS + log kirim); tanpa aksi tulis.
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
@@ -47,6 +49,7 @@ import { buildMedicationForDate } from "@/app/lib/dal/medication-build";
 import { checkMedication } from "@/app/lib/dal/medication-check";
 import { checkMedicationRequest } from "@/app/lib/dal/medication-request-check";
 import { checkMedicationDispense } from "@/app/lib/dal/medication-dispense-check";
+import { checkMedicationStatement } from "@/app/lib/dal/medication-statement-check";
 import {
   checkEpisodeOfCare,
   reconcileEpisodeOfCareBacklog,
@@ -196,6 +199,27 @@ export async function POST(
       return NextResponse.json(await checkMedicationDispense());
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Gagal memeriksa MedicationDispense";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  // MedicationStatement: hanya PERIKSA (baca saja). Riwayat dibuat trigger
+  // SIMGOS begitu penyerahan terkirim; penahannya diperbaiki di halaman hulu.
+  if (module === "medication-statement") {
+    let action: string | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+    } catch {
+      // tanpa body → ditolak di bawah.
+    }
+    if (action !== "check") {
+      return NextResponse.json({ error: "Aksi tidak didukung untuk MedicationStatement" }, { status: 400 });
+    }
+    try {
+      return NextResponse.json(await checkMedicationStatement());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memeriksa MedicationStatement";
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }
