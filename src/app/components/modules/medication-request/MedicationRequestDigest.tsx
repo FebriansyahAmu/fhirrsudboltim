@@ -49,15 +49,17 @@ export interface MedicationRequestDigestData {
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** Quantity → "1 Tablet"; masalah bila nilai/satuan/sistem tidak lengkap. */
-function quantityOf(q: unknown): { text: string | null; problem: boolean } {
-  if (!isObj(q)) return { text: null, problem: false };
+export function quantityOf(q: unknown): { text: string | null; problem: boolean; noSystem: boolean } {
+  if (!isObj(q)) return { text: null, problem: false, noSystem: false };
   const value = num(q.value);
   const code = str(q.code) ?? str(q.unit);
   const text = value !== null ? quantityText(value, code) : null;
-  return { text, problem: value === null || value <= 0 || !str(q.code) || !str(q.system) };
+  const noSystem = !str(q.system);
+  return { text, problem: value === null || value <= 0 || !str(q.code) || noSystem, noSystem };
 }
 
-function dosageOf(d: Obj): { summary: DosageSummary; problems: string[] } {
+/** dosageInstruction[0] → ringkasan terbaca + masalah (dipakai resep & penyerahan). */
+export function dosageOf(d: Obj, opts: { doseRule?: string } = {}): { summary: DosageSummary; problems: string[] } {
   const problems: string[] = [];
   const routeCoding = firstCoding(d.route);
   const routeCode = str(routeCoding?.code);
@@ -70,7 +72,8 @@ function dosageOf(d: Obj): { summary: DosageSummary; problems: string[] } {
     const f = num(repeat.frequency);
     const p = num(repeat.period);
     const u = str(repeat.periodUnit);
-    if (f && p && u) timing = timingText(f, p, u);
+    if (f === 0 || p === 0) problems.push("Jadwal berisi 0 — frekuensi & periode harus ≥ 1 (signa kosong di SIMGOS).");
+    else if (f && p && u) timing = timingText(f, p, u);
     else problems.push("Jadwal (timing.repeat) belum lengkap — frekuensi, periode, dan satuannya wajib bersama.");
   }
 
@@ -79,7 +82,8 @@ function dosageOf(d: Obj): { summary: DosageSummary; problems: string[] } {
   if (dr && dr.doseQuantity !== undefined) {
     const q = quantityOf(dr.doseQuantity);
     dose = q.text;
-    if (q.problem) problems.push("Dosis tanpa nilai/satuan/sistem lengkap.");
+    if (q.noSystem && opts.doseRule) problems.push(`Satuan dosis tanpa sistem — Satu Sehat menolak (Rule ${opts.doseRule}).`);
+    else if (q.problem) problems.push("Dosis tanpa nilai/satuan/sistem lengkap.");
   }
 
   return {
@@ -175,7 +179,15 @@ export function useMedicationRequestDigest(json: string) {
 }
 
 /** Aturan pakai dalam satu baris terbaca + teks petunjuk + jumlah serah. */
-function DosageBlock({ dosage, dispense }: { dosage: DosageSummary | null; dispense: string | null }) {
+export function DosageBlock({
+  dosage,
+  dispense,
+  dispenseLabel = "Diserahkan",
+}: {
+  dosage: DosageSummary | null;
+  dispense: string | null;
+  dispenseLabel?: string;
+}) {
   if (!dosage && !dispense) return null;
   const parts = dosage ? [dosage.timing, dosage.dose, dosage.route].filter(Boolean) : [];
   return (
@@ -207,7 +219,7 @@ function DosageBlock({ dosage, dispense }: { dosage: DosageSummary | null; dispe
         <p className="flex items-center gap-1.5">
           <PackageIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span>
-            <span className="text-muted-foreground">Diserahkan: </span>
+            <span className="text-muted-foreground">{dispenseLabel}: </span>
             <span className="tabular-nums">{dispense}</span>
           </span>
         </p>

@@ -36,6 +36,7 @@ export function CheckItem({
   maxKeys = 6,
   openPayload,
   children,
+  className,
 }: {
   icon: LucideIcon;
   tone: CheckTone;
@@ -52,11 +53,13 @@ export function CheckItem({
   openPayload?: (key: string) => void;
   /** Rincian tambahan di bawah penjelasan (mis. daftar nama obat). */
   children?: ReactNode;
+  /** Mis. `@3xl/sync:col-span-2` untuk butir berisi daftar panjang. */
+  className?: string;
 }) {
   const shown = keys?.slice(0, maxKeys) ?? [];
   const more = (total ?? keys?.length ?? 0) - shown.length;
   return (
-    <li className="flex items-start gap-2 text-xs">
+    <li className={cn("flex items-start gap-2 text-xs", className)}>
       <span aria-hidden className={cn("mt-px flex size-4 shrink-0 items-center justify-center rounded-full", TONE_ICON_CLASS[tone])}>
         <Icon className="size-2.5" />
       </span>

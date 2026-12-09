@@ -1,20 +1,18 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { CalculatorIcon, CircleSlashIcon, PencilLineIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CalculatorIcon, CircleSlashIcon } from "lucide-react";
 import {
   Controller,
   useForm,
   useWatch,
-  type Control,
   type FieldErrors,
   type FieldPath,
   type Resolver,
-  type UseFormRegisterReturn,
+  type UseFormReturn,
 } from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
 import {
-  ROUTE_NONE,
   medicationRequestFormSchema,
   medicationRequestGetSchema,
   parseDecimal,
@@ -26,7 +24,6 @@ import {
   type MrIntent,
   type MrPriority,
   type MrStatus,
-  type PeriodUnit,
 } from "@/app/lib/schemas/medication-request.schema";
 import type { MedicationRequestPayload } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
@@ -45,9 +42,19 @@ import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/fo
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import {
+  DosageFields,
+  FieldSwitch,
+  ON_TINT,
+  QuantityPart,
+  TINT_PANEL,
+  buildDosageInstruction,
+  quantityPayload,
+  suggestTotal,
+  templateDosageValues,
+  type DosageFieldValues,
+} from "./DosageFields";
 import {
   MedicationRequestDigest,
   digestMedicationRequest,
@@ -63,10 +70,8 @@ import {
   ICD10_SYSTEM,
   INTENT_OPTIONS,
   ORG_ID,
-  PERIOD_OPTIONS,
   PRIORITY_OPTIONS,
   QTY_UNITS,
-  ROUTE_OPTIONS,
   ROUTE_SYSTEM,
   STATUS_OPTIONS,
   UCUM,
@@ -77,9 +82,7 @@ import {
   prescriptionSystem,
   priorityMeta,
   quantityText,
-  routeOf,
   statusMeta,
-  timingText,
   unitOf,
   type DosageTemplate,
 } from "./medication-request-options";
@@ -87,9 +90,6 @@ import {
 const ENDPOINT = "/MedicationRequest";
 const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
 const MONO = "font-mono text-xs md:text-xs";
-/** Isian di dalam panel bertint → latar kartu agar tetap terbaca. */
-const ON_TINT = "bg-card dark:bg-input/30";
-const TINT_PANEL = "rounded-lg bg-muted/40 p-3 dark:bg-input/15";
 
 /** Contoh payload — bentuk resep SIMGOS yang diterima + jadwal/dosis/jumlah. Ganti referensinya sebelum kirim. */
 const EXAMPLE_MR = JSON.stringify(
@@ -214,19 +214,6 @@ function GetForm({
 // POST / PUT / PATCH
 // ─────────────────────────────────────────────
 
-const CUSTOM_TEMPLATE = "__custom";
-
-const TEMPLATE_CHOICES: readonly ChoiceOption[] = [
-  ...DOSAGE_TEMPLATES.map((t) => ({ value: t.key, label: t.label })),
-  { value: CUSTOM_TEMPLATE, label: "Isi sendiri", icon: PencilLineIcon },
-];
-
-const NO_ROUTE = "__none";
-const ROUTE_CHOICES: readonly ChoiceOption[] = [
-  ...ROUTE_OPTIONS.map((r) => ({ value: r.code, label: r.label })),
-  { value: NO_ROUTE, label: "Tanpa rute", icon: CircleSlashIcon },
-];
-
 const NO_COURSE = "__none";
 const COURSE_CHOICES: readonly ChoiceOption[] = COURSE_OPTIONS.map((c) => ({
   value: c.value || NO_COURSE,
@@ -241,22 +228,10 @@ const STATUS_CHOICES = choicesOf<MrStatus>(STATUS_OPTIONS);
 const INTENT_CHOICES = choicesOf<MrIntent>(INTENT_OPTIONS);
 const CATEGORY_CHOICES = choicesOf<MrCategory>(CATEGORY_OPTIONS);
 const PRIORITY_CHOICES = choicesOf<MrPriority>(PRIORITY_OPTIONS);
-const PERIOD_CHOICES: readonly ChoiceOption<PeriodUnit>[] = PERIOD_OPTIONS.map((p) => ({ value: p.value, label: p.label }));
-const UNIT_CHOICES: readonly ChoiceOption[] = QTY_UNITS.map((u) => ({ value: u.code, label: u.label }));
 
-/** Nilai isian dari templat aturan pakai. */
-function templateValues(t: DosageTemplate): Partial<MedicationRequestFormValues> {
+/** Jumlah serah dari templat (bagian aturan pakai diisi DosageFields). */
+function templateDispense(t: DosageTemplate): Partial<MedicationRequestFormValues> {
   return {
-    route: t.route,
-    dosageText: t.text,
-    patientInstruction: t.patientInstruction,
-    timingSet: !!t.timing,
-    frequency: t.timing ? String(t.timing.frequency) : "",
-    period: t.timing ? String(t.timing.period) : "",
-    periodUnit: t.timing?.unit ?? "d",
-    doseSet: !!t.dose,
-    doseValue: t.dose ? String(t.dose.value) : "",
-    doseUnit: t.dose?.unit ?? "TAB",
     dispenseSet: !!t.dispense,
     quantityValue: t.dispense ? String(t.dispense.value) : "",
     quantityUnit: t.dispense?.unit ?? t.dose?.unit ?? "TAB",
@@ -283,16 +258,7 @@ const baseDefaults = (): MedicationRequestFormValues => ({
   requesterId: "",
   requesterDisplay: "",
   authoredOn: nowWallClock(),
-  route: ROUTE_NONE,
-  dosageText: "",
-  patientInstruction: "",
-  timingSet: false,
-  frequency: "",
-  period: "",
-  periodUnit: "d",
-  doseSet: false,
-  doseValue: "",
-  doseUnit: "TAB",
+  // Aturan pakai diisi templat pertama (lihat spread di bawah).
   dispenseSet: false,
   quantityValue: "",
   quantityUnit: "TAB",
@@ -300,15 +266,11 @@ const baseDefaults = (): MedicationRequestFormValues => ({
   reasonSet: false,
   reasonCode: "",
   reasonDisplay: "",
-  ...templateValues(FIRST),
+  ...templateDosageValues(FIRST),
+  ...templateDispense(FIRST),
 });
 
 type Values = Partial<MedicationRequestFormValues>;
-
-function quantityPayload(value: number | null, code: string | undefined) {
-  const u = unitOf(code);
-  return { ...(value !== null ? { value } : {}), unit: u?.code ?? code ?? "", system: u?.system ?? "", code: u?.code ?? code ?? "" };
-}
 
 /** Rakit payload dari isian. Toleran terhadap isian belum lengkap (dipakai ringkasan langsung). */
 function buildPayload(data: Values, method: HttpMethod): MedicationRequestPayload {
@@ -322,12 +284,6 @@ function buildPayload(data: Values, method: HttpMethod): MedicationRequestPayloa
   const encounter = t(data.encounterId);
   const category = categoryMeta(data.category);
   const course = courseMeta(data.course);
-  const route = routeOf(data.route);
-  const text = t(data.dosageText);
-  const instruction = t(data.patientInstruction);
-  const frequency = parsePositiveInt(data.frequency);
-  const period = parsePositiveInt(data.period);
-  const dose = parseDecimal(data.doseValue);
   const qty = parseDecimal(data.quantityValue);
   const days = parsePositiveInt(data.supplyDays);
   const reasonCode = t(data.reasonCode).toUpperCase();
@@ -361,31 +317,7 @@ function buildPayload(data: Values, method: HttpMethod): MedicationRequestPayloa
       ? { reasonCode: [{ coding: [{ system: ICD10_SYSTEM, code: reasonCode, display: t(data.reasonDisplay) }] }] }
       : {}),
     ...(course?.value ? { courseOfTherapyType: { coding: [{ system: COURSE_SYSTEM, code: course.value, display: course.display }] } } : {}),
-    dosageInstruction: [
-      {
-        sequence: 1,
-        ...(text ? { text } : {}),
-        ...(instruction ? { patientInstruction: instruction } : {}),
-        ...(data.timingSet
-          ? {
-              timing: {
-                repeat: {
-                  ...(frequency !== null ? { frequency } : {}),
-                  ...(period !== null ? { period } : {}),
-                  periodUnit: data.periodUnit ?? "d",
-                },
-              },
-            }
-          : {}),
-        ...(route ? { route: { coding: [{ system: ROUTE_SYSTEM, code: route.code, display: route.display }] } } : {}),
-        doseAndRate: [
-          {
-            type: { coding: [{ system: DOSE_RATE_SYSTEM, code: "ordered", display: "Ordered" }] },
-            ...(data.doseSet ? { doseQuantity: quantityPayload(dose, data.doseUnit) } : {}),
-          },
-        ],
-      },
-    ],
+    dosageInstruction: [buildDosageInstruction(data)],
     dispenseRequest: {
       ...(data.dispenseSet ? { quantity: quantityPayload(qty, data.quantityUnit) } : {}),
       ...(data.dispenseSet && days !== null
@@ -394,22 +326,6 @@ function buildPayload(data: Values, method: HttpMethod): MedicationRequestPayloa
       performer: { reference: `Organization/${ORG_ID || "ORG_ID_NOT_SET"}` },
     },
   };
-}
-
-/**
- * Saran jumlah diserahkan = frekuensi/periode (per hari) × dosis × lama hari.
- * Hanya bila satuan dosis = satuan jumlah dan jadwal per hari/jam/minggu lengkap.
- */
-function suggestQuantity(v: Values): number | null {
-  if (!v.timingSet || !v.doseSet || !v.dispenseSet) return null;
-  const f = parsePositiveInt(v.frequency);
-  const p = parsePositiveInt(v.period);
-  const dose = parseDecimal(v.doseValue);
-  const days = parsePositiveInt(v.supplyDays);
-  if (!f || !p || !dose || !days || v.doseUnit !== v.quantityUnit) return null;
-  const perDay = v.periodUnit === "h" ? (24 / p) * f : v.periodUnit === "wk" ? f / (7 * p) : f / p;
-  const total = Math.ceil(perDay * dose * days * 1000) / 1000;
-  return Number.isFinite(total) && total > 0 ? total : null;
 }
 
 function MutationForm({
@@ -425,7 +341,6 @@ function MutationForm({
 }) {
   const isPatch = method === "PATCH";
   const needsId = method === "PUT" || isPatch;
-  const ids = useId();
 
   const [mode, setMode] = useState<PayloadMode>("form");
   const [rawJson, setRawJson] = useState(EXAMPLE_MR);
@@ -433,7 +348,6 @@ function MutationForm({
   const [rawId, setRawId] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
   const [rawIdError, setRawIdError] = useState<string | null>(null);
-  const [customMode, setCustomMode] = useState(false);
   const rawRef = useRef<HTMLTextAreaElement>(null);
   const rawIdRef = useRef<HTMLInputElement>(null);
 
@@ -452,6 +366,10 @@ function MutationForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya saat nonce berganti
   }, [autofillRaw?.nonce]);
 
+  const form = useForm<MedicationRequestFormValues>({
+    resolver: yupResolver(medicationRequestFormSchema) as unknown as Resolver<MedicationRequestFormValues>,
+    defaultValues: baseDefaults(),
+  });
   const {
     register,
     control,
@@ -462,10 +380,7 @@ function MutationForm({
     setFocus,
     trigger,
     formState: { errors, submitCount },
-  } = useForm<MedicationRequestFormValues>({
-    resolver: yupResolver(medicationRequestFormSchema) as unknown as Resolver<MedicationRequestFormValues>,
-    defaultValues: baseDefaults(),
-  });
+  } = form;
 
   const watched = useWatch({ control }) as Values;
   const formDigest = useMemo(
@@ -473,38 +388,18 @@ function MutationForm({
     [mode, watched, method],
   );
 
-  const dosageText = (watched.dosageText ?? "").trim();
-  const activeTemplate = DOSAGE_TEMPLATES.find((tp) => tp.text === dosageText);
-  const templateValue = activeTemplate?.key ?? (customMode || dosageText ? CUSTOM_TEMPLATE : "");
-  const suggested = suggestQuantity(watched);
+  const suggested = watched.dispenseSet ? suggestTotal(watched, watched.supplyDays, watched.quantityUnit) : null;
   const currentQty = parseDecimal(watched.quantityValue);
-  const timingPreview = (() => {
-    const f = parsePositiveInt(watched.frequency);
-    const p = parsePositiveInt(watched.period);
-    return f && p ? timingText(f, p, watched.periodUnit) : null;
-  })();
 
   const revalidate = (...names: FieldPath<MedicationRequestFormValues>[]) => {
     if (submitCount > 0) void trigger(names);
   };
 
-  const applyTemplate = (key: string) => {
-    const opts = { shouldDirty: true } as const;
-    if (key === CUSTOM_TEMPLATE) {
-      setCustomMode(true);
-      setValue("dosageText", "", opts);
-      setValue("patientInstruction", "", opts);
-      revalidate("dosageText");
-      window.setTimeout(() => setFocus("dosageText"), 0);
-      return;
+  const applyDispenseTemplate = (tp: DosageTemplate) => {
+    for (const [k, v] of Object.entries(templateDispense(tp))) {
+      setValue(k as keyof MedicationRequestFormValues, v as never, { shouldDirty: true });
     }
-    const tp = DOSAGE_TEMPLATES.find((x) => x.key === key);
-    if (!tp) return;
-    setCustomMode(false);
-    for (const [k, v] of Object.entries(templateValues(tp))) {
-      setValue(k as keyof MedicationRequestFormValues, v as never, opts);
-    }
-    revalidate("frequency", "period", "doseValue", "quantityValue", "supplyDays");
+    revalidate("quantityValue", "supplyDays");
   };
 
   const onValidForm = (data: MedicationRequestFormValues) => {
@@ -625,36 +520,6 @@ function MutationForm({
     );
   }
 
-  /** Switch + label kecil yang membuka panel isian opsional. */
-  const toggle = (
-    name: "timingSet" | "doseSet" | "dispenseSet" | "reasonSet",
-    label: ReactNode,
-    deps: FieldPath<MedicationRequestFormValues>[],
-  ) => (
-    <Controller
-      control={control}
-      name={name}
-      render={({ field }) => (
-        <div className="flex items-center gap-2">
-          <Switch
-            id={`${ids}-${name}`}
-            ref={field.ref}
-            size="sm"
-            checked={field.value}
-            onBlur={field.onBlur}
-            onCheckedChange={(on) => {
-              field.onChange(on);
-              revalidate(...deps);
-            }}
-          />
-          <Label htmlFor={`${ids}-${name}`} className="text-xs font-normal">
-            {label}
-          </Label>
-        </div>
-      )}
-    />
-  );
-
   return (
     <div className="space-y-4">
       <PayloadModeToggle value={mode} onChange={setMode} />
@@ -713,117 +578,11 @@ function MutationForm({
             title="Aturan pakai"
             description="SIMGOS hanya mengirim teks aturan pakai + rute. Jadwal dan dosis terstruktur membuat resep terbaca mesin."
           >
-            <FormField label="Templat" hint="Mengisi rute, teks, jadwal, dosis, dan jumlah serah — bisa diubah setelahnya">
-              {(a) => <ChoiceField {...a} variant="pills" options={TEMPLATE_CHOICES} value={templateValue} onChange={applyTemplate} />}
-            </FormField>
-            <Controller
-              control={control}
-              name="route"
-              render={({ field }) => (
-                <FormField label="Rute" hint="route — kode ATC seperti data SIMGOS">
-                  {(a) => (
-                    <ChoiceField
-                      {...a}
-                      ref={field.ref}
-                      variant="pills"
-                      options={ROUTE_CHOICES}
-                      value={field.value || NO_ROUTE}
-                      onChange={(v) => field.onChange(v === NO_ROUTE ? ROUTE_NONE : v)}
-                      onBlur={field.onBlur}
-                    />
-                  )}
-                </FormField>
-              )}
+            <DosageFields
+              form={form as unknown as UseFormReturn<DosageFieldValues>}
+              templateHint="Mengisi rute, teks, jadwal, dosis, dan jumlah serah — bisa diubah setelahnya"
+              onTemplate={applyDispenseTemplate}
             />
-            <div className="grid gap-3 @lg/form:grid-cols-2">
-              <FormField label="Teks aturan pakai" hint="text — mis. 3 x 1 tablet sesudah makan" error={errors.dosageText?.message}>
-                {(a) => <Input {...a} {...register("dosageText")} autoComplete="off" placeholder="mis. 3 x 1 tablet sesudah makan" />}
-              </FormField>
-              <FormField label="Petunjuk untuk pasien" hint="patientInstruction" error={errors.patientInstruction?.message}>
-                {(a) => <Input {...a} {...register("patientInstruction")} autoComplete="off" placeholder="mis. Diminum sampai habis" />}
-              </FormField>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-              {toggle(
-                "timingSet",
-                <>
-                  Jadwal <span className="text-muted-foreground">(timing)</span>
-                </>,
-                ["frequency", "period"],
-              )}
-              {toggle(
-                "doseSet",
-                <>
-                  Dosis per pemberian <span className="text-muted-foreground">(doseQuantity)</span>
-                </>,
-                ["doseValue"],
-              )}
-            </div>
-
-            {/* Tetap dipasang (hanya disembunyikan) → urutan fokus galat = urutan tampilan. */}
-            <div hidden={!watched.timingSet} className={cn(TINT_PANEL, "space-y-3")}>
-              <div className="grid gap-3 @md/form:grid-cols-2">
-                <FormField label="Frekuensi" required hint="kali per periode" error={errors.frequency?.message}>
-                  {(a) => (
-                    <InputGroup className={ON_TINT}>
-                      <InputGroupInput {...a} {...register("frequency")} inputMode="numeric" autoComplete="off" placeholder="mis. 3" className="tabular-nums" />
-                      <InputGroupAddon align="inline-end">
-                        <InputGroupText>kali</InputGroupText>
-                      </InputGroupAddon>
-                    </InputGroup>
-                  )}
-                </FormField>
-                <FormField label="Periode" required hint="setiap … satuan" error={errors.period?.message}>
-                  {(a) => (
-                    <InputGroup className={ON_TINT}>
-                      <InputGroupAddon align="inline-start">
-                        <InputGroupText>tiap</InputGroupText>
-                      </InputGroupAddon>
-                      <InputGroupInput {...a} {...register("period")} inputMode="numeric" autoComplete="off" placeholder="mis. 1" className="tabular-nums" />
-                    </InputGroup>
-                  )}
-                </FormField>
-              </div>
-              <Controller
-                control={control}
-                name="periodUnit"
-                render={({ field }) => (
-                  <FormField
-                    label="Satuan periode"
-                    required
-                    hint={timingPreview ? `Terbaca: ${timingPreview}` : "periodUnit"}
-                    error={errors.periodUnit?.message}
-                  >
-                    {(a) => (
-                      <ChoiceField
-                        {...a}
-                        ref={field.ref}
-                        variant="segmented"
-                        options={PERIOD_CHOICES}
-                        value={field.value}
-                        onChange={field.onChange}
-                        onBlur={field.onBlur}
-                        className="max-w-72"
-                      />
-                    )}
-                  </FormField>
-                )}
-              />
-            </div>
-
-            <div hidden={!watched.doseSet} className={TINT_PANEL}>
-              <QuantityPart
-                label="Dosis"
-                hint="doseQuantity — per sekali pemberian"
-                valueProps={register("doseValue")}
-                valueError={errors.doseValue?.message}
-                unitName="doseUnit"
-                unitLabel={unitOf(watched.doseUnit)?.label}
-                control={control}
-                placeholder="mis. 1"
-              />
-            </div>
           </FormSection>
 
           <FormSection title="Resep" description="Status & kategori SIMGOS selalu Selesai · Order · Rawat jalan; prioritas mengikuti CITO.">
@@ -911,20 +670,26 @@ function MutationForm({
             description={`Farmasi penyerah = organisasi RS (Organization/${ORG_ID || "{ORG_ID}"}), diisi otomatis seperti SIMGOS.`}
           >
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-              {toggle(
-                "dispenseSet",
-                <>
-                  Jumlah diserahkan <span className="text-muted-foreground">(dispenseRequest)</span>
-                </>,
-                ["quantityValue", "supplyDays"],
-              )}
-              {toggle(
-                "reasonSet",
-                <>
-                  Alasan / diagnosis <span className="text-muted-foreground">(reasonCode ICD-10)</span>
-                </>,
-                ["reasonCode", "reasonDisplay"],
-              )}
+              <FieldSwitch
+                control={control}
+                name="dispenseSet"
+                label={
+                  <>
+                    Jumlah diserahkan <span className="text-muted-foreground">(dispenseRequest)</span>
+                  </>
+                }
+                onToggle={() => revalidate("quantityValue", "supplyDays")}
+              />
+              <FieldSwitch
+                control={control}
+                name="reasonSet"
+                label={
+                  <>
+                    Alasan / diagnosis <span className="text-muted-foreground">(reasonCode ICD-10)</span>
+                  </>
+                }
+                onToggle={() => revalidate("reasonCode", "reasonDisplay")}
+              />
             </div>
 
             <div hidden={!watched.dispenseSet} className={cn(TINT_PANEL, "space-y-3")}>
@@ -1017,69 +782,6 @@ function MutationForm({
           </SubmitBar>
         </form>
       )}
-    </div>
-  );
-}
-
-/** Nilai (dengan satuan terpilih sebagai addon) + pilihan satuan. */
-function QuantityPart({
-  label,
-  hint,
-  valueProps,
-  valueError,
-  unitName,
-  unitLabel,
-  control,
-  placeholder,
-  action,
-}: {
-  label: string;
-  hint: string;
-  valueProps: UseFormRegisterReturn;
-  valueError?: string;
-  unitName: "doseUnit" | "quantityUnit";
-  unitLabel?: string;
-  control: Control<MedicationRequestFormValues>;
-  placeholder: string;
-  /** Aksi di bawah isian, mis. "Pakai hitungan". */
-  action?: ReactNode;
-}) {
-  return (
-    <div className="grid gap-3 @md/form:grid-cols-[minmax(0,13rem)_minmax(0,1fr)]">
-      <div className="space-y-1.5">
-        <FormField label={label} required hint={hint} error={valueError}>
-          {(a) => (
-            <InputGroup className={ON_TINT}>
-              <InputGroupInput {...a} {...valueProps} inputMode="decimal" autoComplete="off" placeholder={placeholder} className="tabular-nums" />
-              {unitLabel && (
-                <InputGroupAddon align="inline-end">
-                  <InputGroupText className="font-mono text-[11px]">{unitLabel}</InputGroupText>
-                </InputGroupAddon>
-              )}
-            </InputGroup>
-          )}
-        </FormField>
-        {action}
-      </div>
-      <Controller
-        control={control}
-        name={unitName}
-        render={({ field }) => (
-          <FormField label="Satuan" required hint="Tablet/Kapsul: bentuk sediaan · mL/mg/g: UCUM">
-            {(a) => (
-              <ChoiceField
-                {...a}
-                ref={field.ref}
-                variant="pills"
-                options={UNIT_CHOICES}
-                value={field.value}
-                onChange={field.onChange}
-                onBlur={field.onBlur}
-              />
-            )}
-          </FormField>
-        )}
-      />
     </div>
   );
 }

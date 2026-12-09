@@ -1114,6 +1114,10 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     keyLabel: "No. Penyerahan",
     readyFlag: "send",
     orderCol: "refId",
+    // Status selalu `completed` → diganti satuan + apoteker (kolom Jumlah dibuang:
+    // di 1280 tabel 7 kolom memotong Catatan; jumlah ada di Payload). Satuan
+    // kosong (sistem null dari `barang_to_bza` SATUAN tak terpetakan) ditolak
+    // Satu Sehat Rule 10050 → chip "Kosong" (requiredCells di klien).
     columns: [
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
       {
@@ -1122,8 +1126,20 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
         type: "text",
         jsonPath: "$.display",
       },
-      { col: "status", label: "Status", type: "code" },
-      { col: "nopen", label: "No. Pendaftaran", type: "code" },
+      {
+        col: "quantity",
+        label: "Satuan",
+        type: "text",
+        jsonPath: "$.code",
+        // JSON null → string "null" setelah JSON_UNQUOTE → kosong.
+        valueMap: { null: "", "/mL": "per mL" },
+      },
+      {
+        col: "performer",
+        label: "Apoteker",
+        type: "text",
+        jsonPath: "$[0].actor.display",
+      },
       { col: "whenHandedOver", label: "Diserahkan", type: "date" },
     ],
     dateKey: { kind: "yymmdd-prefix", keyLength: 10, col: "nopen" },

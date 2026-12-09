@@ -16,9 +16,9 @@
 import * as Yup from "yup";
 import { parseWallClock } from "@/app/lib/datetime-wita";
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** ID IHS (Patient / Practitioner): huruf, angka, strip. */
-const IHS_ID_REGEX = /^[A-Za-z0-9-]{1,64}$/;
+export const IHS_ID_REGEX = /^[A-Za-z0-9-]{1,64}$/;
 /** Kode ICD-10, mis. A15.0 / I10. */
 const ICD10_REGEX = /^[A-Z]\d{2}(?:\.\d{1,2})?$/;
 
@@ -77,13 +77,13 @@ export function parsePositiveInt(v: string | undefined | null): number | null {
   return n > 0 ? n : null;
 }
 
-const optionalUuid = (label: string) =>
+export const optionalUuid = (label: string) =>
   Yup.string()
     .trim()
     .default("")
     .test("uuid", `${label} harus UUID (36 karakter)`, (v) => !v || UUID_REGEX.test(v));
 
-const optionalIhs = (label: string) =>
+export const optionalIhs = (label: string) =>
   Yup.string()
     .trim()
     .default("")
@@ -117,6 +117,23 @@ const intWhen = (flag: string, label: string) =>
           .required(`${label} wajib diisi`)
           .test("int", `${label} berupa bilangan bulat ≥ 1`, (v) => parsePositiveInt(v) !== null),
     });
+
+/**
+ * Isian aturan pakai bersama (resep & penyerahan) — pasangan komponen
+ * `DosageFields`. Jadwal/dosis hanya wajib bila switch-nya aktif.
+ */
+export const dosageFormFields = {
+  route: Yup.string().default(ROUTE_NONE),
+  dosageText: Yup.string().trim().default("").max(500, "Maksimal 500 karakter"),
+  patientInstruction: Yup.string().trim().default("").max(500, "Maksimal 500 karakter"),
+  timingSet: Yup.boolean().default(false),
+  frequency: intWhen("timingSet", "Frekuensi"),
+  period: intWhen("timingSet", "Periode"),
+  periodUnit: Yup.string().oneOf(PERIOD_UNITS as unknown as string[], "Pilih satuan periode").required(),
+  doseSet: Yup.boolean().default(false),
+  doseValue: decimalWhen("doseSet", "Dosis"),
+  doseUnit: Yup.string().default("TAB"),
+};
 
 // ─────────────────────────────────────────────
 // POST / PUT
@@ -170,16 +187,7 @@ export const medicationRequestFormSchema = Yup.object({
     .test("wall-clock", "Waktu resep tidak valid", (v) => parseWallClock(v) !== null),
 
   // ── Aturan pakai ──
-  route: Yup.string().default(ROUTE_NONE),
-  dosageText: Yup.string().trim().default("").max(500, "Maksimal 500 karakter"),
-  patientInstruction: Yup.string().trim().default("").max(500, "Maksimal 500 karakter"),
-  timingSet: Yup.boolean().default(false),
-  frequency: intWhen("timingSet", "Frekuensi"),
-  period: intWhen("timingSet", "Periode"),
-  periodUnit: Yup.string().oneOf(PERIOD_UNITS as unknown as string[], "Pilih satuan periode").required(),
-  doseSet: Yup.boolean().default(false),
-  doseValue: decimalWhen("doseSet", "Dosis"),
-  doseUnit: Yup.string().default("TAB"),
+  ...dosageFormFields,
 
   // ── Penyerahan ──
   dispenseSet: Yup.boolean().default(false),
