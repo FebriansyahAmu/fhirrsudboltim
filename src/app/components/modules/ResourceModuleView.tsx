@@ -5,6 +5,7 @@ import {
   DatabaseIcon,
   FlaskConicalIcon,
   HistoryIcon,
+  SearchIcon,
   SendIcon,
   ShieldCheckIcon,
   XIcon,
@@ -108,6 +109,8 @@ export function ResourceModuleView<P>({
   const focusOnSwitch = useRef(false);
 
   const { apiResponse, sendRequest, resetResponse } = useApiRequest({ resourceType });
+  // Resource master (mis. Practitioner): hanya dicari, tidak dikirim.
+  const getOnly = methods.length === 1 && methods[0] === "GET";
 
   const handleSummary = useCallback((s: SummaryCounts | null) => setUnsent(s ? s.belum : null), []);
 
@@ -195,13 +198,17 @@ export function ResourceModuleView<P>({
               {unsent != null && unsent > 0 && (
                 <Badge variant="secondary" className="h-4 min-w-4 px-1 text-[10px] tabular-nums">
                   {unsent.toLocaleString("id-ID")}
-                  <span className="sr-only"> belum terkirim</span>
+                  <span className="sr-only">{getOnly ? " belum punya ID" : " belum terkirim"}</span>
                 </Badge>
               )}
             </TabsTrigger>
             <TabsTrigger value="manual" className="flex-none px-2">
-              <SendIcon aria-hidden data-icon="inline-start" />
-              <span className="@max-md/page:hidden">Kirim manual</span>
+              {getOnly ? (
+                <SearchIcon aria-hidden data-icon="inline-start" />
+              ) : (
+                <SendIcon aria-hidden data-icon="inline-start" />
+              )}
+              <span className="@max-md/page:hidden">{getOnly ? "Cari manual" : "Kirim manual"}</span>
               <span className="@md/page:hidden">Manual</span>
             </TabsTrigger>
             <TabsTrigger value="riwayat" className="flex-none px-2">

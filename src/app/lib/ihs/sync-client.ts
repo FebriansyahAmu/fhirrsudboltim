@@ -253,6 +253,62 @@ export async function sendRow(
   }
 }
 
+/** Sasaran mode cari: GET `<resourceType>?identifier=<system>|<key>`. */
+export interface ResolveTarget {
+  resourceType: string;
+  identifierSystem: string;
+}
+
+/** URL proksi GET mode cari untuk satu baris (`module`+`key` = penanda catatan). */
+export function resolveUrl(module: string, key: string, t: ResolveTarget): string {
+  const sp = new URLSearchParams({ identifier: `${t.identifierSystem}|${key}`, module, key });
+  return `/api/fhir/${encodeURIComponent(t.resourceType)}?${sp}`;
+}
+
+/** Bundle searchset berisi minimal satu resource ber-`id`. */
+function bundleHasEntry(json: unknown): boolean {
+  if (!json || typeof json !== "object") return false;
+  const entry = (json as { entry?: unknown }).entry;
+  return (
+    Array.isArray(entry) &&
+    entry.some((e) => {
+      const r = e && typeof e === "object" ? (e as { resource?: { id?: unknown } }).resource : null;
+      return typeof r?.id === "string" && r.id.length > 0;
+    })
+  );
+}
+
+/**
+ * Cari satu baris (mode cari): GET by identifier lewat proksi. "ok" bila
+ * ditemukan — server menulis balik ID ke SIMGOS & menyelesaikan catatan; tidak
+ * ditemukan / galat = "fail" (server memberi catatan kuning otomatis).
+ */
+export async function resolveRow(
+  module: string,
+  key: string,
+  target: ResolveTarget,
+  { shouldStop, backoff }: Omit<SendRowOptions, "payloadParams">,
+): Promise<SendOutcome> {
+  for (;;) {
+    if (shouldStop()) return "stopped";
+    let res: Response;
+    try {
+      res = await fetch(resolveUrl(module, key, target), {
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+      });
+    } catch {
+      return "fail";
+    }
+    if (res.status === 429 && backoff) {
+      if (!(await backoff(res))) return "stopped";
+      continue;
+    }
+    const json = await res.json().catch(() => null);
+    return res.ok && bundleHasEntry(json) ? "ok" : "fail";
+  }
+}
+
 /** Detik tunggu dari header Retry-After (default 60, maks 120) + buffer 1 dtk. */
 export function retryAfterSecs(res: Response): number {
   const raw = Number(res.headers.get("Retry-After"));

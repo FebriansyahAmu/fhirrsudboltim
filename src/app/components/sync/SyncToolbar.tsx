@@ -17,13 +17,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import type { SyncExtension, SyncJenisOption } from "./extension";
 import { KeySearch } from "./KeySearch";
+import type { SyncWording } from "./wording";
 
-const STATUS: { value: SyncFilter; label: string; hint: string }[] = [
-  { value: "semua", label: "Semua", hint: "Semua baris" },
-  { value: "belum", label: "Belum", hint: "Belum terkirim ke Satu Sehat" },
-  { value: "siap", label: "Siap", hint: "Belum terkirim dan ditandai siap kirim di SIMGOS" },
-  { value: "terkirim", label: "Terkirim", hint: "Sudah punya ID Satu Sehat" },
-];
+const STATUS_ORDER: readonly SyncFilter[] = ["semua", "belum", "siap", "terkirim"];
 
 const ALL_NOTES = "semua";
 const ALL_JENIS = "semua";
@@ -59,6 +55,8 @@ interface SyncToolbarProps {
   jenis?: SyncExtension["jenis"];
   /** Saringan tampilan milik jenis terpilih (mis. "Belum diperbaiki"). */
   rowFilter?: NonNullable<SyncJenisOption["rowFilter"]> & { on: boolean; onChange: (on: boolean) => void };
+  /** Label & petunjuk saringan status (mode kirim vs mode cari). */
+  filterLabels: SyncWording["filters"];
 }
 
 /**
@@ -66,7 +64,17 @@ interface SyncToolbarProps {
  * catatan (semua · tanpa catatan · ada catatan · per tanda). Semua perubahan
  * kembali ke halaman 1.
  */
-export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh, jenis, rowFilter }: SyncToolbarProps) {
+export function SyncToolbar({
+  query,
+  data,
+  loading,
+  busy,
+  onChange,
+  onRefresh,
+  jenis,
+  rowFilter,
+  filterLabels,
+}: SyncToolbarProps) {
   const noteLabelId = useId();
   const jenisLabelId = useId();
   const summary = data?.summary;
@@ -108,17 +116,17 @@ export function SyncToolbar({ query, data, loading, busy, onChange, onRefresh, j
             aria-label="Saring status kirim"
             className="w-max"
           >
-            {STATUS.map((s) => (
+            {STATUS_ORDER.map((value) => (
               <ToggleGroupItem
-                key={s.value}
-                value={s.value}
+                key={value}
+                value={value}
                 aria-disabled={busy || undefined}
-                title={s.hint}
+                title={filterLabels[value].hint}
                 className="gap-1.5 px-2.5 aria-disabled:opacity-60"
               >
-                {s.label}
+                {filterLabels[value].label}
                 <span className="text-[11px] text-muted-foreground tabular-nums group-data-[state=on]/toggle:font-semibold group-data-[state=on]/toggle:text-primary">
-                  {summary ? fmt(countForFilter(summary, s.value)) : "–"}
+                  {summary ? fmt(countForFilter(summary, value)) : "–"}
                 </span>
               </ToggleGroupItem>
             ))}

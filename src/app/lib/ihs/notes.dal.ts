@@ -96,6 +96,13 @@ export async function deleteNote(module: string, refKey: string): Promise<void> 
 export const AUTO_FAIL_NOTE_MARKER = "gagal (HTTP ";
 
 /**
+ * Penanda catatan OTOMATIS mode cari (Practitioner by NIK): "… tidak ditemukan
+ * (HTTP 200, 0 hasil) …". Ikut diselesaikan `resolveKuningNote` saat baris itu
+ * kemudian ditemukan.
+ */
+export const AUTO_NOTFOUND_NOTE_MARKER = "tidak ditemukan (HTTP ";
+
+/**
  * Tandai SELESAI: bila baris (module, refKey) punya catatan "kuning" (Ditinjau)
  * yang ditulis OTOMATIS saat kirim GAGAL, ubah mark → "hijau" (Selesai) + tulis
  * ringkasan sukses. Aman & konservatif:
@@ -119,7 +126,7 @@ export async function resolveKuningNote(params: {
       module,
       ref_key: refKey,
       mark: "kuning",
-      note: { contains: AUTO_FAIL_NOTE_MARKER },
+      OR: [{ note: { contains: AUTO_FAIL_NOTE_MARKER } }, { note: { contains: AUTO_NOTFOUND_NOTE_MARKER } }],
     },
     data: { mark: "hijau", note: trimmed, created_by: userId },
   });

@@ -5,10 +5,13 @@ import {
   SYNC_BATCH,
   isQueueEligible,
   listUrl,
+  resolveRow,
   retryAfterSecs,
   sendRow,
   unsentForFilter,
+  type ResolveTarget,
   type SyncListResponse,
+  type SyncRow,
 } from "@/app/lib/ihs/sync-client";
 import type { SyncList } from "./use-sync-list";
 
@@ -47,6 +50,11 @@ export interface SyncRunner {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Mode cari: sasaran GET + pola kunci yang bisa dicari. */
+export interface RunnerResolve extends ResolveTarget {
+  keyPattern: RegExp;
+}
+
 /**
  * Pengiriman berurutan ke Satu Sehat:
  * - Kirim Antrian: baris eligible di halaman ini, jeda 250 ms antarbaris.
@@ -55,7 +63,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Logika identik dengan ModuleSyncPanel; baris gagal mendapat catatan kuning
  * otomatis di server sehingga tidak dikirim ulang di run berikutnya.
  */
-export function useSyncRunner(module: string, list: SyncList, payloadParams = ""): SyncRunner {
+export function useSyncRunner(
+  module: string,
+  list: SyncList,
+  payloadParams = "",
+  resolve: RunnerResolve | null = null,
+): SyncRunner {
   const [mode, setMode] = useState<RunMode | null>(null);
   const [rowStates, setRowStates] = useState<Record<string, RowRunState>>({});
   const [stats, setStats] = useState({ ok: 0, fail: 0, processed: 0 });
@@ -70,6 +83,19 @@ export function useSyncRunner(module: string, list: SyncList, payloadParams = ""
   useEffect(() => {
     paramsRef.current = payloadParams;
   }, [payloadParams]);
+  // Mode cari tetap per modul; ref agar callback tidak bergantung identitas objek.
+  const resolveRef = useRef(resolve);
+  useEffect(() => {
+    resolveRef.current = resolve;
+  }, [resolve]);
+
+  /** Mode cari: hanya kunci yang lolos pola (mis. NIK 16 digit) yang dicari. */
+  const searchable = (r: SyncRow) => !resolveRef.current || resolveRef.current.keyPattern.test(r.key);
+  /** Satu baris: cari (GET) di mode cari, selain itu rakit payload + POST. */
+  const runRow = (key: string, opts: { shouldStop: () => boolean; backoff?: (res: Response) => Promise<boolean>; payloadParams: string }) => {
+    const rv = resolveRef.current;
+    return rv ? resolveRow(module, key, rv, opts) : sendRow(module, key, opts);
+  };
 
   // Hentikan loop bila komponen dilepas (mis. pindah jenis CarePlan).
   useEffect(
@@ -103,7 +129,7 @@ export function useSyncRunner(module: string, list: SyncList, payloadParams = ""
   const runQueue = useCallback(async () => {
     const { data, notes } = list;
     if (!data || modeRef.current) return;
-    const eligible = data.rows.filter((r) => isQueueEligible(r, notes));
+    const eligible = data.rows.filter((r) => isQueueEligible(r, notes) && searchable(r));
     if (eligible.length === 0) return;
 
     begin("queue");
@@ -116,7 +142,7 @@ export function useSyncRunner(module: string, list: SyncList, payloadParams = ""
     for (const r of eligible) {
       if (stopRef.current) break;
       setRowStates((s) => ({ ...s, [r.key]: "sending" }));
-      const outcome = await sendRow(module, r.key, { shouldStop: () => stopRef.current, payloadParams });
+      const outcome = await runRow(r.key, { shouldStop: () => stopRef.current, payloadParams });
       if (outcome === "stopped") break;
       if (outcome === "ok") ok++;
       else fail++;
@@ -192,14 +218,14 @@ export function useSyncRunner(module: string, list: SyncList, payloadParams = ""
 
         if (skipped === null) skipped = unsentForFilter(resp.notedHidden, q.filter);
         list.apply(resp);
-        const eligible = resp.rows.filter((r) => !r.sent && !r.waitingRef && !failedKeys.has(r.key));
+        const eligible = resp.rows.filter((r) => !r.sent && !r.waitingRef && !failedKeys.has(r.key) && searchable(r));
 
         if (eligible.length > 0) {
           setRowStates(Object.fromEntries(eligible.map((r) => [r.key, "pending" as RowRunState])));
           for (const r of eligible) {
             if (stopRef.current) break;
             setRowStates((s) => ({ ...s, [r.key]: "sending" }));
-            const outcome = await sendRow(module, r.key, {
+            const outcome = await runRow(r.key, {
               shouldStop: () => stopRef.current,
               backoff,
               payloadParams,

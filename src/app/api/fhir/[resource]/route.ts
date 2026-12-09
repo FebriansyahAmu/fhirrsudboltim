@@ -12,7 +12,10 @@ import {
   writeBackPatientRecord,
   nikFromIdentifierParam,
 } from "@/app/lib/dal/patient-writeback";
-import { maybePractitionerGetWriteBack } from "@/app/lib/dal/practitioner-writeback";
+import {
+  maybePractitionerGetWriteBack,
+  notePractitionerResolve,
+} from "@/app/lib/dal/practitioner-writeback";
 import {
   handleEncounterPostResult,
   handleEncounterGetResult,
@@ -86,6 +89,17 @@ export async function GET(
     delete queryParams.key;
   }
 
+  // Practitioner dari panel ("Cari antrian" / "Auto cari"): `module=practitioner
+  // &key=<NIK>` hanya penanda catatan hasil cari → JANGAN ikut ke Satu Sehat.
+  // Dipakai hanya bila key = NIK yang dicari (identifier).
+  let practitionerKey: string | null = null;
+  if (resource === "Practitioner" && queryParams.module === "practitioner") {
+    const key = queryParams.key ?? "";
+    practitionerKey = key && key === nikFromIdentifierParam(queryParams.identifier) ? key : null;
+    delete queryParams.module;
+    delete queryParams.key;
+  }
+
   const result = await sendToSatuSehat({
     method: "GET",
     resourceType: resource,
@@ -126,6 +140,15 @@ export async function GET(
     status: result.status,
     responseData: result.data,
   });
+  // Hasil cari dari panel → catatan baris di DB kita (bukan SIMGOS).
+  if (practitionerKey) {
+    await notePractitionerResolve({
+      nik: practitionerKey,
+      status: result.status,
+      responseData: result.data,
+      userId: session.userId,
+    });
+  }
 
   // Resource KLINIS (GET search): bila client menyertakan ?module=&key= dan
   // hasilnya 2xx, write-back id + subject + encounter ke baris staging (IF null).

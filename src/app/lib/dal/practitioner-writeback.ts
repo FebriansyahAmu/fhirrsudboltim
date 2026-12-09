@@ -18,6 +18,7 @@
 
 import { simgosExecute } from "@/app/lib/db/simgos";
 import { nikFromIdentifierParam } from "@/app/lib/dal/patient-writeback";
+import { resolveKuningNote, upsertNote } from "@/app/lib/ihs/notes.dal";
 
 const NIK_RE = /^\d{16}$/;
 // IHS nakes id: alfanumerik + titik/strip (FHIR id), muat di char.
@@ -212,5 +213,60 @@ export async function maybePractitionerGetWriteBack(params: {
     }
   } catch (err) {
     console.error("[practitioner GET writeback] gagal update SIMGOS practitioner:", err);
+  }
+}
+
+/**
+ * Catatan hasil "Cari antrian / Auto cari" (mode cari panel sinkron) — HANYA di
+ * DB kita (`ihs_row_notes`), tidak menyentuh SIMGOS. Dipanggil route GET bila
+ * permintaan membawa `module=practitioner&key=<NIK>` dan NIK-nya sama dengan
+ * NIK yang dicari:
+ *   • ditemukan (entry ber-id) → catatan kuning otomatis sebelumnya → hijau;
+ *   • 2xx tanpa hasil → catatan kuning "tidak ditemukan" agar antrian tidak
+ *     mencarinya berulang (operator menghapus catatan untuk mencoba lagi);
+ *   • 4xx lain (bukan 429) → catatan kuning "gagal (HTTP …)".
+ * 429/5xx tidak dicatat (sementara; runner mengulang setelah jeda).
+ */
+export async function notePractitionerResolve(params: {
+  nik: string;
+  status: number;
+  responseData: unknown;
+  userId: string;
+}): Promise<void> {
+  const { nik, status, responseData, userId } = params;
+  if (!NIK_RE.test(nik)) return;
+  const mod = "practitioner";
+  try {
+    if (status >= 200 && status < 300) {
+      const res = extractPractitionerResource(responseData);
+      const id = res && typeof res.id === "string" ? res.id.trim() : "";
+      if (IHS_ID_RE.test(id)) {
+        await resolveKuningNote({
+          module: mod,
+          refKey: nik,
+          note: `Selesai — Practitioner ditemukan di Satu Sehat (id ${id}).`,
+          userId,
+        });
+        return;
+      }
+      await upsertNote({
+        module: mod,
+        refKey: nik,
+        mark: "kuning",
+        note: `Cari Practitioner by NIK: tidak ditemukan (HTTP ${status}, 0 hasil). NIK belum terdaftar sebagai tenaga kesehatan di Satu Sehat (SISDMK) — wajar untuk staf non-nakes. Hapus catatan ini untuk mencari lagi.`,
+        userId,
+      });
+      return;
+    }
+    if (status === 429 || status >= 500) return;
+    await upsertNote({
+      module: mod,
+      refKey: nik,
+      mark: "kuning",
+      note: `GET Practitioner gagal (HTTP ${status}).`,
+      userId,
+    });
+  } catch (err) {
+    console.error("[practitioner note] gagal tulis catatan:", err);
   }
 }
