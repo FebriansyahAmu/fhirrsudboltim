@@ -173,8 +173,8 @@ export const FHIR_MODULES: ModuleInfo[] = [
     icon: TriangleAlertIcon,
     desc: "Alergi pasien",
     group: "Obat & Diagnosa",
-    methods: ["POST", "GET"],
-    badge: "Beta",
+    methods: ["POST", "GET", "PUT", "PATCH"],
+    badge: "Active",
   },
   {
     name: "ImagingStudy",

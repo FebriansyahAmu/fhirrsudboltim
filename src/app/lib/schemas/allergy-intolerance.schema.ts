@@ -1,208 +1,126 @@
 /**
  * lib/schemas/allergy-intolerance.schema.ts
  *
- * Yup validation schema untuk form AllergyIntolerance.
- * Pola konsisten dengan clinical-impression.schema.ts dan careplan.schema.ts.
- *
+ * Validasi form AllergyIntolerance (alergi pasien).
  * Referensi FHIR: https://www.hl7.org/fhir/allergyintolerance.html
+ *
+ * Data SIMGOS (trigger `allergy_intolerance_before_insert/_update`): status
+ * klinis/verifikasi selalu active/confirmed, identifier `allergy/{org}` =
+ * refId riwayat alergi, kode SNOMED (makanan/lingkungan/"tidak ada alergi")
+ * atau KFA (obat), kategori dari JENIS (kosong → ditolak Rule 10075), pasien,
+ * Encounter (Rule 10374), waktu dicatat, dan pencatat (Practitioner) wajib.
+ *
+ * Waktu dicatat berupa jam dinding WITA ("YYYY-MM-DDTHH:mm"), diubah ke
+ * dateTime ber-offset saat payload dirakit (lib/datetime-wita.ts).
  */
 
 import * as Yup from "yup";
+import { parseWallClock } from "@/app/lib/datetime-wita";
+import { IHS_ID_REGEX, UUID_REGEX, optionalIhs, optionalUuid } from "./medication-request.schema";
 
-// ─────────────────────────────────────────────
-// Regex constants — sama di semua schema untuk konsistensi
-// ─────────────────────────────────────────────
+export const AI_CATEGORIES = ["medication", "food", "environment", "biologic"] as const;
+export type AiCategory = (typeof AI_CATEGORIES)[number];
 
-/**
- * UUID v4 — validasi ID referensi FHIR untuk mencegah IDOR dan path traversal.
- * Catatan: beberapa ID Satu Sehat menggunakan format non-UUID (e.g. "N10000001"),
- * sehingga kita buat validasi lebih longgar khusus untuk practitioner ID.
- */
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const AI_CLINICAL = ["active", "inactive", "resolved"] as const;
+export type AiClinical = (typeof AI_CLINICAL)[number];
 
-/**
- * Kode SNOMED CT — angka 6–18 digit.
- */
-const SNOMED_CODE_REGEX = /^\d{6,18}$/;
+export const AI_VERIFICATION = ["unconfirmed", "confirmed", "refuted", "entered-in-error"] as const;
+export type AiVerification = (typeof AI_VERIFICATION)[number];
 
-/**
- * Nomor identifier lokal — alphanumeric, boleh ada strip.
- * Contoh: "98457729", "RMK-001", "2022-06-001"
- */
-const LOCAL_ID_REGEX = /^[a-zA-Z0-9\-_]{1,50}$/;
+/** Sistem kode alergen: SNOMED CT (makanan, lingkungan, "tidak ada alergi") atau KFA (obat). */
+export const AI_CODE_SYSTEMS = ["snomed", "kfa"] as const;
+export type AiCodeSystem = (typeof AI_CODE_SYSTEMS)[number];
 
-// ─────────────────────────────────────────────
-// Helper: UUID opsional (boleh kosong)
-// ─────────────────────────────────────────────
+/** Kode SNOMED CT / KFA: angka saja. */
+const CODE_REGEX = /^\d{5,18}$/;
+/** Identifier lokal (SIMGOS: refId riwayat alergi). */
+const LOCAL_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
 
-const optionalUuid = (label: string) =>
+const requiredUuid = (label: string, why: string) =>
   Yup.string()
-    .optional()
-    .default(undefined)
-    .test(
-      `uuid-if-present-${label}`,
-      `${label} harus dalam format UUID`,
-      (value) => {
-        if (!value) return true;
-        return UUID_REGEX.test(value);
-      },
-    )
-    .trim();
+    .trim()
+    .required(`${label} wajib diisi — ${why}`)
+    .matches(UUID_REGEX, `${label} harus UUID (36 karakter) dari Satu Sehat`);
+
+const requiredIhs = (label: string, why: string) =>
+  Yup.string()
+    .trim()
+    .required(`${label} wajib diisi — ${why}`)
+    .matches(IHS_ID_REGEX, `${label} hanya huruf, angka, dan strip`);
 
 // ─────────────────────────────────────────────
-// Schema: POST / PUT / PATCH
+// POST / PUT
 // ─────────────────────────────────────────────
 
-/**
- * Schema validasi untuk form input AllergyIntolerance (POST, PUT, PATCH).
- *
- * Catatan desain:
- * - `identifierValue` dipisah dari sistem URI karena URI menggunakan Org_id
- *   yang sudah tersimpan di env (tidak perlu diinput user).
- * - `category` dibatasi ke nilai enum FHIR R4.
- * - `recordedDate` menggunakan datetime-local HTML input.
- */
 export const allergyIntoleranceFormSchema = Yup.object({
-  // ── Identifikasi resource (hanya untuk PUT/PATCH) ──
-  allergyIntoleranceId: optionalUuid("AllergyIntolerance ID"),
-
-  // ── Identifier lokal ──
+  allergyIntoleranceId: optionalUuid("ID AllergyIntolerance"),
   identifierValue: Yup.string()
-    .required("Nomor identifier wajib diisi")
-    .matches(
-      LOCAL_ID_REGEX,
-      "Identifier hanya boleh berisi huruf, angka, strip, atau underscore (maks. 50 karakter)",
-    )
-    .trim(),
+    .trim()
+    .required("Nomor identifier wajib diisi — nomor riwayat alergi di SIMGOS")
+    .matches(LOCAL_ID_REGEX, "Hanya huruf, angka, titik, strip, dan garis bawah"),
 
-  // ── Status klinis ──
-  clinicalStatusCode: Yup.string()
-    .oneOf(["active", "inactive", "resolved"], "Status klinis tidak valid")
-    .required("Status klinis wajib dipilih"),
-
-  // ── Status verifikasi ──
-  verificationStatusCode: Yup.string()
-    .oneOf(
-      ["unconfirmed", "confirmed", "refuted", "entered-in-error"],
-      "Status verifikasi tidak valid",
-    )
-    .required("Status verifikasi wajib dipilih"),
-
-  // ── Kategori alergen ──
+  // ── Alergen ──
   category: Yup.string()
-    .oneOf(
-      ["", "food", "medication", "environment", "biologic"],
-      "Kategori tidak valid",
-    )
-    .default(""),
+    .oneOf(AI_CATEGORIES as unknown as string[], "Pilih kategori — tanpa kategori ditolak (Rule 10075)")
+    .required("Pilih kategori — tanpa kategori ditolak (Rule 10075)"),
+  codeSystem: Yup.string()
+    .oneOf(AI_CODE_SYSTEMS as unknown as string[], "Pilih sistem kode")
+    .required("Pilih sistem kode"),
+  code: Yup.string().trim().required("Kode alergen wajib diisi").matches(CODE_REGEX, "Kode hanya angka (5–18 digit)"),
+  codeDisplay: Yup.string().trim().required("Nama alergen wajib diisi").max(200, "Maksimal 200 karakter"),
+  codeText: Yup.string().trim().default("").max(500, "Maksimal 500 karakter"),
 
-  // ── Kode SNOMED substansi penyebab alergi ──
-  codeSnomed: Yup.string()
-    .required("Kode SNOMED wajib diisi")
-    .matches(SNOMED_CODE_REGEX, "Kode SNOMED harus berupa angka 6–18 digit")
-    .trim(),
+  // ── Status ──
+  clinicalStatus: Yup.string()
+    .oneOf(AI_CLINICAL as unknown as string[], "Pilih status klinis")
+    .required("Pilih status klinis"),
+  verificationStatus: Yup.string()
+    .oneOf(AI_VERIFICATION as unknown as string[], "Pilih status verifikasi")
+    .required("Pilih status verifikasi"),
 
-  codeDisplay: Yup.string()
-    .required("Nama substansi wajib diisi")
-    .max(200, "Nama substansi maksimal 200 karakter")
-    .trim(),
-
-  /** Teks bebas keterangan alergi — opsional */
-  codeText: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(500, "Keterangan alergi maksimal 500 karakter")
-    .trim(),
-
-  // ── Referensi Pasien ──
-  patientId: Yup.string()
-    .required("Patient ID wajib diisi")
-    .trim(),
-
-  patientDisplay: Yup.string()
-    .required("Nama pasien wajib diisi")
-    .max(200, "Nama pasien maksimal 200 karakter")
-    .trim(),
-
-  // ── Referensi Encounter ──
-  encounterId: Yup.string()
-    .required("Encounter ID wajib diisi")
-    .trim(),
-
-  encounterDisplay: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(300, "Display encounter maksimal 300 karakter")
-    .trim(),
-
-  // ── Tanggal pencatatan ──
-  recordedDate: Yup.string()
-    .required("Tanggal pencatatan wajib diisi")
-    .test("is-valid-datetime", "Format tanggal tidak valid", (value) => {
-      if (!value) return false;
-      const d = new Date(value);
-      return !isNaN(d.getTime());
-    }),
-
-  // ── Praktisi yang mencatat ──
-  recorderPractitionerId: Yup.string()
-    .required("Practitioner ID wajib diisi")
-    .trim(),
+  // ── Rujukan & pencatatan ──
+  patientId: requiredIhs("ID pasien", "patient"),
+  patientDisplay: Yup.string().trim().default("").max(200, "Maksimal 200 karakter"),
+  encounterId: requiredUuid("ID Encounter", "wajib Satu Sehat (Rule 10374)"),
+  recordedAt: Yup.string()
+    .default("")
+    .required("Waktu dicatat wajib diisi")
+    .test("wall-clock", "Waktu dicatat tidak valid", (v) => parseWallClock(v) !== null),
+  recorderId: requiredIhs("ID pencatat", "Practitioner yang mencatat"),
 });
 
-/** Tipe form untuk POST/PUT/PATCH — optional fields ditandai eksplisit */
-export type AllergyIntoleranceFormValues = {
-  allergyIntoleranceId?: string;
+export interface AllergyIntoleranceFormValues {
+  allergyIntoleranceId: string;
   identifierValue: string;
-  clinicalStatusCode: "active" | "inactive" | "resolved";
-  verificationStatusCode: "unconfirmed" | "confirmed" | "refuted" | "entered-in-error";
-  category: "" | "food" | "medication" | "environment" | "biologic";
-  codeSnomed: string;
+  category: AiCategory;
+  codeSystem: AiCodeSystem;
+  code: string;
   codeDisplay: string;
-  codeText?: string;
+  codeText: string;
+  clinicalStatus: AiClinical;
+  verificationStatus: AiVerification;
   patientId: string;
   patientDisplay: string;
   encounterId: string;
-  encounterDisplay?: string;
-  recordedDate: string;
-  recorderPractitionerId: string;
-};
+  recordedAt: string;
+  recorderId: string;
+}
 
 // ─────────────────────────────────────────────
-// Schema: GET (parameter query saja)
+// GET (ID, atau pasien + saringan)
 // ─────────────────────────────────────────────
 
-/**
- * Schema validasi untuk pencarian AllergyIntolerance (GET).
- * Semua field opsional — boleh kombinasi atau kosong semua.
- */
 export const allergyIntoleranceGetSchema = Yup.object({
-  /** ID spesifik — jika diisi, filter lain diabaikan */
-  allergyIntoleranceId: optionalUuid("AllergyIntolerance ID").default(undefined),
-
-  /** Filter berdasarkan Patient UUID */
-  patientId: optionalUuid("Patient ID").default(undefined),
-
-  /** Filter berdasarkan status klinis */
-  clinicalStatus: Yup.string()
-    .oneOf(["", "active", "inactive", "resolved"], "Status klinis tidak valid")
-    .optional()
-    .default(undefined),
-
-  /** Filter berdasarkan kategori alergen */
-  category: Yup.string()
-    .oneOf(
-      ["", "food", "medication", "environment", "biologic"],
-      "Kategori tidak valid",
-    )
-    .optional()
-    .default(undefined),
+  allergyIntoleranceId: optionalUuid("ID AllergyIntolerance"),
+  patientId: optionalIhs("ID pasien"),
+  clinicalStatus: Yup.string().default(""),
+  category: Yup.string().default(""),
 });
 
-export type AllergyIntoleranceGetValues = {
-  allergyIntoleranceId?: string;
-  patientId?: string;
-  clinicalStatus?: "" | "active" | "inactive" | "resolved";
-  category?: "" | "food" | "medication" | "environment" | "biologic";
-};
+export interface AllergyIntoleranceGetValues {
+  allergyIntoleranceId: string;
+  patientId: string;
+  /** "" = semua. */
+  clinicalStatus: "" | AiClinical;
+  category: "" | AiCategory;
+}

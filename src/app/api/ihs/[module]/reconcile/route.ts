@@ -19,6 +19,8 @@
 //     (checkMedicationDispense: SIMGOS + log kirim); tanpa aksi tulis.
 //   • module=medication-statement + action=check → BACA saja
 //     (checkMedicationStatement: SIMGOS + log kirim); tanpa aksi tulis.
+//   • module=allergy + action=check → BACA saja (checkAllergyIntolerance:
+//     SIMGOS + catatan baris + log kirim); tanpa aksi tulis.
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
@@ -50,6 +52,7 @@ import { checkMedication } from "@/app/lib/dal/medication-check";
 import { checkMedicationRequest } from "@/app/lib/dal/medication-request-check";
 import { checkMedicationDispense } from "@/app/lib/dal/medication-dispense-check";
 import { checkMedicationStatement } from "@/app/lib/dal/medication-statement-check";
+import { checkAllergyIntolerance } from "@/app/lib/dal/allergy-intolerance-check";
 import {
   checkEpisodeOfCare,
   reconcileEpisodeOfCareBacklog,
@@ -220,6 +223,27 @@ export async function POST(
       return NextResponse.json(await checkMedicationStatement());
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Gagal memeriksa MedicationStatement";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  // AllergyIntolerance: hanya PERIKSA (baca saja). Rujukan basi diisi saat
+  // kirim; flag `send` tidak menahan antrean → tak perlu tulis SIMGOS.
+  if (module === "allergy") {
+    let action: string | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+    } catch {
+      // tanpa body → ditolak di bawah.
+    }
+    if (action !== "check") {
+      return NextResponse.json({ error: "Aksi tidak didukung untuk AllergyIntolerance" }, { status: 400 });
+    }
+    try {
+      return NextResponse.json(await checkAllergyIntolerance());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memeriksa AllergyIntolerance";
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }
