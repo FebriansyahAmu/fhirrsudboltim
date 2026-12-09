@@ -999,6 +999,8 @@ export interface PatientPayload {
   /** Format: YYYY-MM-DD */
   birthDate?: string;
   deceasedBoolean?: boolean;
+  /** Nomor HP (SIMGOS: system phone, use mobile). */
+  telecom?: FhirContactPoint[];
   address?: PatientAddress[];
   maritalStatus?: FhirCodeableConcept;
   /** 0 = bukan kembar; ≥1 = nomor urut kelahiran kembar */

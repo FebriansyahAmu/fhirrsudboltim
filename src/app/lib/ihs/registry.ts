@@ -186,8 +186,9 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     orderCol: "getDate",
     columns: [
       { col: "nik", label: "NIK", type: "code" },
+      // Nama: staging kosong utk baris belum terkirim → diganti nama master
+      // (enrichMasterName). Kolom "Mode" dihapus: httpRequest selalu GET.
       { col: "name", label: "Nama", type: "json-name" },
-      { col: "httpRequest", label: "Mode", type: "code" },
       { col: "getDate", label: "Diperbarui", type: "date" },
     ],
     boolCols: ["active", "deceasedBoolean"],

@@ -23,6 +23,8 @@
 //     SIMGOS + catatan baris + log kirim); tanpa aksi tulis.
 //   • module=diagnostic-report + action=check → BACA saja (checkDiagnosticReport:
 //     SIMGOS + catatan baris + log kirim); tanpa aksi tulis.
+//   • module=patient + action=check → BACA saja (checkPatient: SIMGOS + log
+//     kirim + catatan baris); tanpa aksi tulis.
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
@@ -56,6 +58,7 @@ import { checkMedicationDispense } from "@/app/lib/dal/medication-dispense-check
 import { checkMedicationStatement } from "@/app/lib/dal/medication-statement-check";
 import { checkAllergyIntolerance } from "@/app/lib/dal/allergy-intolerance-check";
 import { checkDiagnosticReport } from "@/app/lib/dal/diagnostic-report-check";
+import { checkPatient } from "@/app/lib/dal/patient-check";
 import {
   checkEpisodeOfCare,
   reconcileEpisodeOfCareBacklog,
@@ -268,6 +271,25 @@ export async function POST(
       return NextResponse.json(await checkDiagnosticReport());
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Gagal memeriksa DiagnosticReport";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  if (module === "patient") {
+    let action: string | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+    } catch {
+      // tanpa body → ditolak di bawah.
+    }
+    if (action !== "check") {
+      return NextResponse.json({ error: "Aksi tidak didukung untuk Patient" }, { status: 400 });
+    }
+    try {
+      return NextResponse.json(await checkPatient());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memeriksa Patient";
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }
