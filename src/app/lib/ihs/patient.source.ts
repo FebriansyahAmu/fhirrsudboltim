@@ -55,6 +55,21 @@ function dedupeAddresses(addr: unknown): unknown[] | null {
   return out.length ? out : null;
 }
 
+/**
+ * Apakah baris staging pasien (NORM) sudah punya IHS id. Baris belum terkirim
+ * berisi kolom JSON kosong (SIMGOS hanya mencari by NIK, tak pernah merakit
+ * payload POST), jadi payload-nya dirakit dari master. `null` bila tak ada baris.
+ */
+export async function isPatientSent(norm: string): Promise<boolean | null> {
+  const rows = await simgosQuery<{ id: string | null }>(
+    "SELECT id FROM `kemkes-ihs`.patient WHERE refId = ? LIMIT 1",
+    [norm],
+  );
+  if (!rows[0]) return null;
+  const id = rows[0].id;
+  return typeof id === "string" && id.trim() !== "";
+}
+
 export interface PatientSourceResult {
   resourceType: "Patient";
   payload: Record<string, unknown>;

@@ -14,12 +14,18 @@
 //   • Ditautkan via NIK. NIK tidak unik (ada NIK ganda) tapi IHS id/identitas
 //     bersifat per-orang, jadi mengisi semua baris kosong ber-NIK sama tetap
 //     konsisten.
+//   • Cadangan via NORM (refId) — disetujui 2026-12-09 (Fase 6r, D-110): bila
+//     kiriman dari panel (module=patient&key=<NORM>) tidak mengenai baris mana
+//     pun lewat NIK (NIK staging BASI ≠ NIK master; 15 baris), UPDATE kolom
+//     yang sama (id/identifier/meta/name, hanya yang kosong) `WHERE refId = ?`.
+//     Kolom `nik` TIDAK diubah.
 //   • Satu-satunya jalur tulis: `simgosExecute` (UPDATE saja).
 // ─────────────────────────────────────────────────────────────
 
 import { simgosExecute } from "@/app/lib/db/simgos";
 
 const NIK_RE = /^\d{16}$/;
+const NORM_RE = /^\d{1,10}$/;
 // IHS Patient id: alfanumerik + titik/strip (FHIR id), muat di char(36).
 const IHS_ID_RE = /^[A-Za-z0-9.\-]{1,36}$/;
 
@@ -152,18 +158,44 @@ export async function updatePatientRecord(
 }
 
 /**
+ * Cadangan: update baris SIMGOS `patient` lewat NORM (refId) — kolom kosong saja,
+ * sama seperti `updatePatientRecord`. Dipakai bila pencocokan NIK tak mengenai
+ * baris (NIK staging basi). Mengembalikan affectedRows.
+ */
+export async function updatePatientRecordByRefId(
+  refId: string,
+  fields: PatientWriteFields,
+): Promise<number> {
+  if (!NORM_RE.test(refId)) throw new Error("NORM tidak valid untuk write-back");
+  if (fields.id && !IHS_ID_RE.test(fields.id)) {
+    throw new Error("IHS id tidak valid untuk write-back");
+  }
+  const cols = WRITE_COLS.filter((c) => fields[c] != null);
+  if (cols.length === 0) return 0;
+  const sets = cols.map((c) => `\`${c}\` = COALESCE(NULLIF(\`${c}\`, ''), ?)`);
+  const emptyConds = cols.map((c) => `\`${c}\` IS NULL OR \`${c}\` = ''`);
+  const params: unknown[] = [...cols.map((c) => fields[c]), Number(refId)];
+  const sql =
+    `UPDATE \`kemkes-ihs\`.\`patient\` SET ${sets.join(", ")} ` +
+    `WHERE \`refId\` = ? AND (${emptyConds.join(" OR ")})`;
+  return simgosExecute(sql, params);
+}
+
+/**
  * Write-back data Patient dari response Satu Sehat (POST create ATAU GET by
  * NIK). NIK diprioritaskan: dari resource → `knownNik` (mis. NIK yang dicari
  * di GET) → payload request. Return null bila resource/NIK tak bisa diambil.
  */
 export async function writeBackPatientRecord(
   responseData: unknown,
-  opts: { requestPayload?: unknown; knownNik?: string } = {},
+  opts: { requestPayload?: unknown; knownNik?: string; refId?: string | null } = {},
 ): Promise<{
   nik: string;
   ihsId: string | null;
   cols: WriteCol[];
   updated: number;
+  /** true bila baris ditemukan lewat NORM (cadangan NIK basi). */
+  byRefId: boolean;
 } | null> {
   const resource = extractPatientResource(responseData);
   if (!resource) return null;
@@ -179,5 +211,11 @@ export async function writeBackPatientRecord(
   if (!nik) return null;
 
   const updated = await updatePatientRecord(nik, fields);
-  return { nik, ihsId: fields.id ?? null, cols, updated };
+  // NIK tak mengenai baris → cadangan NORM (hanya bila resource memang ber-id,
+  // agar baris tidak diisi identitas tanpa IHS id).
+  if (updated === 0 && fields.id && opts.refId && NORM_RE.test(opts.refId)) {
+    const byRef = await updatePatientRecordByRefId(opts.refId, fields);
+    if (byRef > 0) return { nik, ihsId: fields.id, cols, updated: byRef, byRefId: true };
+  }
+  return { nik, ihsId: fields.id ?? null, cols, updated, byRefId: false };
 }

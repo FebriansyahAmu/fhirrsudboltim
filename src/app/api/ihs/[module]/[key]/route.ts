@@ -7,7 +7,8 @@ import { getSession } from "@/app/lib/session";
 import { checkRateLimit, RATE_LIMITS, SYNC_LIMIT_PREFIX } from "@/app/lib/rate-limit";
 import { getModuleSpec } from "@/app/lib/ihs/registry";
 import { getModulePayload } from "@/app/lib/ihs/module-sync";
-import { getPatientCreatePayload } from "@/app/lib/ihs/patient.source";
+import { getPatientCreatePayload, isPatientSent } from "@/app/lib/ihs/patient.source";
+import { getRejectedVillageCodes, stripRejectedVillage } from "@/app/lib/ihs/patient-village";
 import { resolveEncounterParticipant } from "@/app/lib/ihs/encounter-participant";
 import { resolveEncounterDiagnosis } from "@/app/lib/ihs/encounter-diagnosis";
 import { resolveTtvActual, isTtvJenis } from "@/app/lib/ihs/ttv-actual";
@@ -78,22 +79,38 @@ export async function GET(
   // bukan dari staging yang bisa kosong utk baris belum-terkirim.
   const source = request.nextUrl.searchParams.get("source");
 
+  // Patient: sakelar "Lewati kode desa ditolak" (Rule 10621) — read-side.
+  const skipVillage =
+    spec.module === "patient" && request.nextUrl.searchParams.get("skipVillage") === "1";
+
   try {
+    // Patient BELUM terkirim: kolom JSON staging selalu kosong (SIMGOS hanya
+    // mencari by NIK) → rakit dari master, sama untuk Payload, Kirim antrian,
+    // dan Auto kirim. `source=staging` memaksa staging; `source=master` memaksa
+    // master. Baris terkirim tetap dari staging (dasar PUT).
+    if (spec.module === "patient" && spec.createFromMaster && source !== "staging") {
+      const sent = source === "master" ? false : await isPatientSent(key);
+      if (sent === false) {
+        const result = await getPatientCreatePayload(key);
+        if (!result) {
+          return NextResponse.json(
+            { error: "Data pasien tidak ditemukan di master" },
+            { status: 404 },
+          );
+        }
+        const enriched = ["master"];
+        if (skipVillage) {
+          const removed = stripRejectedVillage(result.payload, await getRejectedVillageCodes());
+          if (removed.length) enriched.push("address.village");
+        }
+        return NextResponse.json({ ...result, enriched });
+      }
+    }
     if (source === "master") {
-      if (!spec.createFromMaster || spec.module !== "patient") {
-        return NextResponse.json(
-          { error: `Modul '${module}' tidak mendukung rakit dari sumber` },
-          { status: 400 },
-        );
-      }
-      const result = await getPatientCreatePayload(key);
-      if (!result) {
-        return NextResponse.json(
-          { error: "Data pasien tidak ditemukan di master" },
-          { status: 404 },
-        );
-      }
-      return NextResponse.json(result);
+      return NextResponse.json(
+        { error: `Modul '${module}' tidak mendukung rakit dari sumber` },
+        { status: 400 },
+      );
     }
 
     const result = await getModulePayload(spec, key);
@@ -552,6 +569,14 @@ export async function GET(
           }
         }
       }
+    }
+
+    if (skipVillage) {
+      const removed = stripRejectedVillage(
+        result.payload as Record<string, unknown>,
+        await getRejectedVillageCodes(),
+      );
+      if (removed.length) enriched.push("address.village");
     }
 
     const body: Record<string, unknown> = { ...result };

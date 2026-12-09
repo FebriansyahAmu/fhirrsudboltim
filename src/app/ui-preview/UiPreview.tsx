@@ -559,6 +559,12 @@ export default function UiPreview() {
               <ArrowRightIcon data-icon="inline-end" aria-hidden />
             </Link>
           </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/patient">
+              Buka pratinjau Patient
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
         </div>
       </Section>
 

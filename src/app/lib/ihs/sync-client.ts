@@ -118,6 +118,8 @@ export const ENRICHED_LABEL: Record<string, string> = {
   participant: "DPJP (participant)",
   encounter: "Encounter (ranap)",
   section: "Section (dirakit ulang)",
+  master: "Dirakit dari master pasien",
+  "address.village": "Kode desa ditolak dibuang",
 };
 
 /** Jumlah baris untuk filter aktif (cermin countForFilter di server). */

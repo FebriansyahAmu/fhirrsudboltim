@@ -77,6 +77,15 @@ export async function GET(
     queryParams[key] = value;
   });
 
+  // Patient dari panel ("Cari ID by NIK"): `module=patient&key=<NORM>` hanya
+  // penanda internal untuk write-back cadangan NORM → JANGAN ikut ke Satu Sehat.
+  let patientNorm: string | null = null;
+  if (resource === "Patient" && queryParams.module === "patient") {
+    patientNorm = /^\d{1,10}$/.test(queryParams.key ?? "") ? queryParams.key : null;
+    delete queryParams.module;
+    delete queryParams.key;
+  }
+
   const result = await sendToSatuSehat({
     method: "GET",
     resourceType: resource,
@@ -96,10 +105,10 @@ export async function GET(
     result.status < 300
   ) {
     try {
-      const wb = await writeBackPatientRecord(result.data, { knownNik });
+      const wb = await writeBackPatientRecord(result.data, { knownNik, refId: patientNorm });
       if (wb) {
         console.log(
-          `[patient GET writeback] nik=${wb.nik} cols=${wb.cols.join("+")} rows=${wb.updated}`,
+          `[patient GET writeback] nik=${wb.nik} cols=${wb.cols.join("+")} rows=${wb.updated}${wb.byRefId ? " via=norm" : ""}`,
         );
       }
     } catch (err) {
@@ -195,10 +204,13 @@ export async function POST(
     result.status < 300
   ) {
     try {
-      const wb = await writeBackPatientRecord(result.data, { requestPayload: payload });
+      // Dari panel (`module=patient&key=<NORM>`) → cadangan NORM bila NIK basi.
+      const sp = request.nextUrl.searchParams;
+      const norm = sp.get("module") === "patient" ? sp.get("key") : null;
+      const wb = await writeBackPatientRecord(result.data, { requestPayload: payload, refId: norm });
       if (wb) {
         console.log(
-          `[patient writeback] nik=${wb.nik} id=${wb.ihsId ?? "-"} cols=${wb.cols.join("+")} rows=${wb.updated}`,
+          `[patient writeback] nik=${wb.nik} id=${wb.ihsId ?? "-"} cols=${wb.cols.join("+")} rows=${wb.updated}${wb.byRefId ? " via=norm" : ""}`,
         );
       } else {
         console.warn(
