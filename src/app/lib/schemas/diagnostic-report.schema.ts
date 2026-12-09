@@ -1,144 +1,143 @@
 /**
  * lib/schemas/diagnostic-report.schema.ts
  *
- * Yup validation schema untuk form DiagnosticReport (laporan diagnostik / lab).
- * Pola konsisten dengan medication-dispense.schema.ts.
- *
+ * Validasi form DiagnosticReport (laporan hasil laboratorium).
  * Referensi FHIR: https://www.hl7.org/fhir/diagnosticreport.html
- * Contoh payload: Postman "00. FHIR Resource - Contoh Penggunaan" →
- *   Resource → DiagnosticReport.
+ *
+ * Data SIMGOS (prosedur `catatanHasilLabToDignosticReport`, 7.938 terkirim):
+ * status selalu `final`, kategori v2-0074 (CH/HM/IMM), kode LOINC panel/tes,
+ * identifier `diagnostic/{org}/lab` = ID tindakan medis, subject + Encounter,
+ * basedOn ServiceRequest, specimen, result[] Observation lab yang SUDAH terkirim,
+ * performer [Organization, dokter] — wajib (Rule 10384), waktu pemeriksaan =
+ * waktu terbit, kesimpulan opsional.
+ *
+ * Waktu berupa jam dinding WITA ("YYYY-MM-DDTHH:mm"), diubah ke dateTime
+ * ber-offset saat payload dirakit (lib/datetime-wita.ts).
  */
 
 import * as Yup from "yup";
+import { parseWallClock } from "@/app/lib/datetime-wita";
+import { IHS_ID_REGEX, UUID_REGEX, optionalIhs, optionalUuid } from "./medication-request.schema";
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const DR_CATEGORIES = ["CH", "HM", "IMM", "MB"] as const;
+export type DrCategory = (typeof DR_CATEGORIES)[number];
 
-const STATUS = [
-  "registered",
-  "partial",
-  "preliminary",
-  "final",
-  "amended",
-  "corrected",
-  "appended",
-  "cancelled",
-  "entered-in-error",
-  "unknown",
-] as const;
+export const DR_STATUSES = ["final", "preliminary", "amended", "corrected", "cancelled", "entered-in-error"] as const;
+export type DrStatus = (typeof DR_STATUSES)[number];
 
-const optionalUuid = (label: string) =>
+/** Kode LOINC: angka + strip + digit pemeriksa, mis. 2345-7 / 58410-2. */
+export const LOINC_REGEX = /^\d{1,7}-\d$/;
+/** Identifier lokal (SIMGOS: ID tindakan medis). */
+const LOCAL_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+
+const requiredUuid = (label: string, why: string) =>
   Yup.string()
-    .optional()
-    .default(undefined)
-    .test(`uuid-if-present-${label}`, `${label} harus dalam format UUID`, (v) => {
-      if (!v) return true;
-      return UUID_REGEX.test(v);
-    })
-    .trim();
+    .trim()
+    .required(`${label} wajib diisi — ${why}`)
+    .matches(UUID_REGEX, `${label} harus UUID (36 karakter) dari Satu Sehat`);
+
+const requiredIhs = (label: string, why: string) =>
+  Yup.string()
+    .trim()
+    .required(`${label} wajib diisi — ${why}`)
+    .matches(IHS_ID_REGEX, `${label} hanya huruf, angka, dan strip`);
+
+const wallClock = (label: string) =>
+  Yup.string()
+    .default("")
+    .required(`${label} wajib diisi`)
+    .test("wall-clock", `${label} tidak valid`, (v) => parseWallClock(v) !== null);
 
 // ─────────────────────────────────────────────
-// Schema: POST / PUT / PATCH
+// POST / PUT
 // ─────────────────────────────────────────────
 
 export const diagnosticReportFormSchema = Yup.object({
-  diagnosticReportId: optionalUuid("DiagnosticReport ID"),
+  diagnosticReportId: optionalUuid("ID DiagnosticReport"),
+  identifierValue: Yup.string()
+    .trim()
+    .required("Nomor identifier wajib diisi — ID tindakan lab di SIMGOS")
+    .matches(LOCAL_ID_REGEX, "Hanya huruf, angka, titik, strip, dan garis bawah"),
 
+  // ── Pemeriksaan ──
+  category: Yup.string()
+    .oneOf(DR_CATEGORIES as unknown as string[], "Pilih kategori pemeriksaan")
+    .required("Pilih kategori pemeriksaan"),
+  code: Yup.string().trim().required("Kode LOINC wajib diisi").matches(LOINC_REGEX, "Format LOINC: angka-digit, mis. 2345-7"),
+  codeDisplay: Yup.string().trim().required("Nama pemeriksaan wajib diisi").max(300, "Maksimal 300 karakter"),
   status: Yup.string()
-    .oneOf(STATUS as unknown as string[], "Status tidak valid")
-    .required("Status wajib dipilih"),
+    .oneOf(DR_STATUSES as unknown as string[], "Pilih status laporan")
+    .required("Pilih status laporan"),
 
-  categoryCode: Yup.string().required("Kode kategori wajib diisi").trim(),
-  categoryDisplay: Yup.string()
-    .required("Nama kategori wajib diisi")
-    .max(100, "Nama kategori maksimal 100 karakter")
-    .trim(),
+  // ── Hasil ──
+  results: Yup.array()
+    .of(
+      Yup.object({
+        id: Yup.string()
+          .trim()
+          .required("ID Observation wajib diisi — atau hapus barisnya")
+          .matches(UUID_REGEX, "ID Observation harus UUID (36 karakter)"),
+      }),
+    )
+    .min(1, "Minimal satu hasil Observation yang sudah terkirim")
+    .required(),
+  conclusion: Yup.string().trim().default("").max(2000, "Maksimal 2000 karakter"),
 
-  // Kode pemeriksaan (biasanya LOINC)
-  codeSystem: Yup.string().required("System kode wajib diisi").trim(),
-  codeCode: Yup.string().required("Kode pemeriksaan wajib diisi").trim(),
-  codeDisplay: Yup.string()
-    .required("Nama pemeriksaan wajib diisi")
-    .max(300, "Nama pemeriksaan maksimal 300 karakter")
-    .trim(),
+  // ── Rujukan ──
+  patientId: requiredIhs("ID pasien", "subject"),
+  patientDisplay: Yup.string().trim().default("").max(200, "Maksimal 200 karakter"),
+  encounterId: requiredUuid("ID Encounter", "kunjungan tempat pemeriksaan"),
+  serviceRequestId: optionalUuid("ID ServiceRequest"),
+  specimenId: optionalUuid("ID Specimen"),
 
-  // Referensi Pasien
-  subjectPatientId: Yup.string().required("Patient ID wajib diisi").trim(),
-  subjectDisplay: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(200, "Nama pasien maksimal 200 karakter")
-    .trim(),
-
-  // Referensi Encounter (konteks kunjungan — harus terkirim dulu)
-  encounterId: Yup.string().required("Encounter ID wajib diisi").trim(),
-
-  // Hasil Observation (result[]) — satu UUID per baris. Observasi harus
-  // terkirim dulu. Opsional di form (pakai Autofill/Raw untuk daftar penuh).
-  resultObservationIds: Yup.string().optional().default(undefined),
-
-  // Referensi pendukung — opsional
-  basedOnServiceRequestId: optionalUuid("ServiceRequest ID"),
-  specimenId: optionalUuid("Specimen ID"),
-  performerPractitionerId: Yup.string().optional().default(undefined).trim(),
-  performerOrganizationId: Yup.string().optional().default(undefined).trim(),
-
-  effectiveDateTime: Yup.string()
-    .required("Waktu pemeriksaan wajib diisi")
-    .test("valid-date", "Waktu tidak valid", (v) => {
-      if (!v) return false;
-      return !isNaN(new Date(v).getTime());
+  // ── Pelaksana & waktu ──
+  organizationId: optionalIhs("ID Organization"),
+  practitionerId: requiredIhs("ID dokter", "performer wajib (Rule 10384)"),
+  practitionerDisplay: Yup.string().trim().default("").max(200, "Maksimal 200 karakter"),
+  effectiveAt: wallClock("Waktu pemeriksaan"),
+  issuedSame: Yup.boolean().default(true),
+  issuedAt: Yup.string()
+    .default("")
+    .when("issuedSame", {
+      is: false,
+      then: () => wallClock("Waktu terbit"),
     }),
-  issued: Yup.string()
-    .optional()
-    .default(undefined)
-    .test("valid-issued", "Waktu terbit tidak valid", (v) => {
-      if (!v) return true;
-      return !isNaN(new Date(v).getTime());
-    }),
-
-  conclusion: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(2000, "Kesimpulan maksimal 2000 karakter")
-    .trim(),
 });
 
-export type DiagnosticReportFormValues = {
-  diagnosticReportId?: string;
-  status: (typeof STATUS)[number];
-  categoryCode: string;
-  categoryDisplay: string;
-  codeSystem: string;
-  codeCode: string;
+export interface DiagnosticReportFormValues {
+  diagnosticReportId: string;
+  identifierValue: string;
+  category: DrCategory;
+  code: string;
   codeDisplay: string;
-  subjectPatientId: string;
-  subjectDisplay?: string;
+  status: DrStatus;
+  results: { id: string }[];
+  conclusion: string;
+  patientId: string;
+  patientDisplay: string;
   encounterId: string;
-  resultObservationIds?: string;
-  basedOnServiceRequestId?: string;
-  specimenId?: string;
-  performerPractitionerId?: string;
-  performerOrganizationId?: string;
-  effectiveDateTime: string;
-  issued?: string;
-  conclusion?: string;
-};
+  serviceRequestId: string;
+  specimenId: string;
+  organizationId: string;
+  practitionerId: string;
+  practitionerDisplay: string;
+  effectiveAt: string;
+  issuedSame: boolean;
+  issuedAt: string;
+}
 
 // ─────────────────────────────────────────────
-// Schema: GET (parameter query saja)
+// GET (ID, atau pasien / kunjungan)
 // ─────────────────────────────────────────────
 
 export const diagnosticReportGetSchema = Yup.object({
-  diagnosticReportId: optionalUuid("DiagnosticReport ID").default(undefined),
-  patientId: Yup.string().optional().default(undefined).trim(),
-  encounterId: Yup.string().optional().default(undefined).trim(),
-  specimenId: Yup.string().optional().default(undefined).trim(),
+  diagnosticReportId: optionalUuid("ID DiagnosticReport"),
+  patientId: optionalIhs("ID pasien"),
+  encounterId: optionalUuid("ID Encounter"),
 });
 
-export type DiagnosticReportGetValues = {
-  diagnosticReportId?: string;
-  patientId?: string;
-  encounterId?: string;
-  specimenId?: string;
-};
+export interface DiagnosticReportGetValues {
+  diagnosticReportId: string;
+  patientId: string;
+  encounterId: string;
+}

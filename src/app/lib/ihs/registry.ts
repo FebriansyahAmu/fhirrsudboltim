@@ -1244,6 +1244,9 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     keyLabel: "No. Laporan",
     readyFlag: "send",
     orderCol: "refId",
+    // Status selalu `final` → tidak ditampilkan. Pelaksana = dokter penulis
+    // catatan hasil lab (performer[1]); kosong → ditolak Rule 10384 → chip
+    // "Kosong" (requiredCells di klien), bisa diisi sakelar Performer default.
     columns: [
       { col: "subject", label: "Pasien", type: "text", jsonPath: "$.display" },
       {
@@ -1256,10 +1259,23 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
         col: "category",
         label: "Kategori",
         type: "text",
-        jsonPath: "$[0].coding[0].display",
+        jsonPath: "$[0].coding[0].code",
+        valueMap: {
+          null: "",
+          CH: "Kimia klinik",
+          HM: "Hematologi",
+          IMM: "Imunologi",
+          MB: "Mikrobiologi",
+          RAD: "Radiologi",
+        },
       },
-      { col: "status", label: "Status", type: "code" },
-      { col: "nopen", label: "No. Pendaftaran", type: "code" },
+      {
+        col: "performer",
+        label: "Pelaksana",
+        type: "text",
+        jsonPath: "$[1].display",
+        valueMap: { null: "" },
+      },
       { col: "effectiveDateTime", label: "Tanggal", type: "date" },
     ],
     dateKey: { kind: "yymmdd-prefix", keyLength: 10, col: "nopen" },
