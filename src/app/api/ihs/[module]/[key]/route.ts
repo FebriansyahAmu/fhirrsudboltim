@@ -25,6 +25,7 @@ import {
 import { subjectRefOf } from "@/app/lib/ihs/registry";
 import type { DependsRef } from "@/app/lib/ihs/registry";
 import {
+  enrichDiagnosticReportPerformer,
   enrichLabObservationPerformer,
   enrichLabPerformer,
 } from "@/app/lib/ihs/servicerequest-performer";
@@ -308,6 +309,18 @@ export async function GET(
       if (await enrichLabPerformer(payload, result.nopen, key)) {
         enriched.push("performer");
       }
+    }
+
+    // DiagnosticReport LAB: performer WAJIB (RuleNumber 10384). Kunjungan lab
+    // tanpa catatan hasil lab → tak ada dokter → performer NULL → ditolak. Dengan
+    // centang performer default (?performerDefault=1), sisipkan [Organization RS,
+    // dr. Sp.PK] — susunan laporan terkirim. Read-side, 2026+ saja.
+    if (
+      spec.module === "diagnostic-report" &&
+      request.nextUrl.searchParams.get("performerDefault") === "1" &&
+      (await enrichDiagnosticReportPerformer(result.payload as Record<string, unknown>, result.nopen))
+    ) {
+      enriched.push("performer");
     }
 
     // Location: kolom staging belum sepenuhnya FHIR. `status` tersimpan tinyint

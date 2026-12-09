@@ -25,6 +25,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import { simgosQuery } from "@/app/lib/db/simgos";
+import { DEFAULT_PERFORMER_LEAD as LAB_PERFORMER_LEAD } from "./lab-performer-lead";
 
 /** Satu entri performer FHIR. */
 export interface PerformerRef {
@@ -36,10 +37,7 @@ export interface PerformerRef {
 export const RUANGAN_LAB_SENTRAL = "102010101";
 
 /** Performer LEAD (dokter PK penanggung jawab) — SELALU statis, tak diganggu. */
-export const DEFAULT_PERFORMER_LEAD: PerformerRef = {
-  display: "dr. ISWANTO KOROMPOT, Sp.PK",
-  reference: "Practitioner/10012124306",
-};
+export const DEFAULT_PERFORMER_LEAD: PerformerRef = { ...LAB_PERFORMER_LEAD };
 
 /** Analis default — fallback bila resolusi dinamis gagal (jarang). */
 export const DEFAULT_PERFORMER_ANALYST: PerformerRef = {
@@ -210,5 +208,46 @@ export async function enrichLabObservationPerformer(
   );
   payload.performer =
     typeof orgRef === "string" && orgRef ? [{ reference: orgRef }, ...list] : list;
+  return true;
+}
+
+// ─────────────────────────────────────────────────────────────
+// DiagnosticReport LAB — performer WAJIB (RuleNumber 10384).
+//
+// Prosedur SIMGOS `catatanHasilLabToDignosticReport` mengisi performer dari
+// SUMBER LAIN: dokter penulis `layanan.catatan_hasil_lab` (per kunjungan lab),
+// formatnya [Organization, Practitioner dokter]. Kunjungan tanpa catatan hasil
+// lab → tak ada dokter → performer NULL → ditolak.
+//
+// Isi dengan susunan yang sama dengan laporan terkirim: Organization RS + dr.
+// Sp.PK penanggung jawab lab (LEAD — sudah pelaksana di ±69% laporan terkirim).
+// Tanpa analis: pelaksana laporan = dokter yang menandatangani hasil. Read-side
+// saja (DB tak disentuh; prosedur menulis ulang performer setiap Observation
+// lab terkirim); hanya 2026+.
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * Sisipkan performer ke payload DiagnosticReport LAB bila performer KOSONG dan
+ * tahun data >= 2026. Return true bila payload dimodifikasi.
+ */
+export async function enrichDiagnosticReportPerformer(
+  payload: Record<string, unknown>,
+  nopen: string | null | undefined,
+): Promise<boolean> {
+  const cur = payload.performer;
+  if (Array.isArray(cur) && cur.length > 0) return false;
+  if (!isYear2026OrLater(nopen)) return false;
+
+  const rows = await simgosQuery<{ org: unknown }>(
+    "SELECT `kemkes-ihs`.getOrganization('1') AS org",
+  );
+  const orgRaw = typeof rows[0]?.org === "string" ? JSON.parse(rows[0].org as string) : rows[0]?.org;
+  const orgRef =
+    orgRaw && typeof orgRaw === "object" && !Array.isArray(orgRaw)
+      ? (orgRaw as Record<string, unknown>).reference
+      : undefined;
+
+  const lead = { ...DEFAULT_PERFORMER_LEAD };
+  payload.performer = typeof orgRef === "string" && orgRef ? [{ reference: orgRef }, lead] : [lead];
   return true;
 }
