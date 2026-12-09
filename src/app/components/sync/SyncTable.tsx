@@ -86,6 +86,10 @@ interface SyncTableProps {
   renderSentBadge?: (row: SyncRow) => ReactNode;
   /** Sel wajib per label kolom → chip "Kosong" pada baris belum terkirim. */
   requiredCells?: Readonly<Record<string, string>>;
+  /** Judul kolom status (mis. "Status ID" di mode cari). */
+  statusHeader?: string;
+  /** Ganti label status bawaan (mis. mode cari: "Punya ID", "Siap dicari"). */
+  statusLabels?: Partial<Record<SyncStatus, string>>;
 }
 
 export function SyncTable({
@@ -103,6 +107,8 @@ export function SyncTable({
   renderRowAction,
   renderSentBadge,
   requiredCells,
+  statusHeader = "Status kirim",
+  statusLabels,
 }: SyncTableProps) {
   if (error && !data) {
     return (
@@ -160,7 +166,7 @@ export function SyncTable({
                 {c.label}
               </TableHead>
             ))}
-            <TableHead className="h-9 text-xs">Status kirim</TableHead>
+            <TableHead className="h-9 text-xs">{statusHeader}</TableHead>
             <TableHead className="h-9 text-xs">Catatan</TableHead>
             <TableHead
               className={cn(
@@ -204,8 +210,14 @@ export function SyncTable({
                     <CellValue cell={cell} required={r.sent ? undefined : requiredCells?.[cell.label]} />
                   </TableCell>
                 ))}
-                <TableCell data-label="Status kirim" className={cn("py-2", STACK.cell, STACK.status)}>
-                  <SendStatus row={r} run={run} dependsOn={dependsOn} badge={renderSentBadge?.(r)} />
+                <TableCell data-label={statusHeader} className={cn("py-2", STACK.cell, STACK.status)}>
+                  <SendStatus
+                    row={r}
+                    run={run}
+                    dependsOn={dependsOn}
+                    badge={renderSentBadge?.(r)}
+                    labels={statusLabels}
+                  />
                 </TableCell>
                 <TableCell
                   data-label="Catatan"
@@ -322,21 +334,23 @@ function SendStatus({
   run,
   dependsOn,
   badge,
+  labels,
 }: {
   row: SyncRow;
   run: RowRunState | undefined;
   dependsOn: string;
   badge?: ReactNode;
+  labels?: Partial<Record<SyncStatus, string>>;
 }) {
   if (run) {
     const meta = RUN_STATUS[run];
-    return <StatusBadge status={meta.status} label={meta.label} />;
+    return <StatusBadge status={meta.status} label={meta.label ?? labels?.[meta.status]} />;
   }
   if (row.sent) {
     return (
       <span className="flex min-w-0 flex-col items-start gap-0.5 @max-5xl/sync:items-end">
         <span className="flex flex-wrap items-center gap-1">
-          <StatusBadge status="sent" />
+          <StatusBadge status="sent" label={labels?.sent} />
           {badge}
         </span>
         {row.satuSehatId && (
@@ -371,7 +385,8 @@ function SendStatus({
       </Tooltip>
     );
   }
-  return <StatusBadge status={row.ready ? "ready" : "pending"} />;
+  const status = row.ready ? "ready" : "pending";
+  return <StatusBadge status={status} label={labels?.[status]} />;
 }
 
 function NoteButton({

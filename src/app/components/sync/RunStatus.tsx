@@ -6,6 +6,7 @@ import {
   CircleStopIcon,
   HourglassIcon,
   ListChecksIcon,
+  ScanSearchIcon,
   TriangleAlertIcon,
   XIcon,
   ZapIcon,
@@ -16,6 +17,7 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { SyncRunner } from "./use-sync-runner";
+import { SEND_WORDING, type SyncWording } from "./wording";
 
 const fmt = (n: number) => n.toLocaleString("id-ID");
 
@@ -24,7 +26,15 @@ const fmt = (n: number) => n.toLocaleString("id-ID");
  * selesai. Wadah `role="status"` selalu terpasang agar pembaca layar
  * mengumumkan perubahan tanpa memindahkan fokus.
  */
-export function RunStatus({ runner, stopRef }: { runner: SyncRunner; stopRef?: Ref<HTMLButtonElement> }) {
+export function RunStatus({
+  runner,
+  stopRef,
+  words = SEND_WORDING,
+}: {
+  runner: SyncRunner;
+  stopRef?: Ref<HTMLButtonElement>;
+  words?: SyncWording;
+}) {
   const { mode, stats, queueTotal, wait, stopping, summary } = runner;
 
   return (
@@ -38,18 +48,22 @@ export function RunStatus({ runner, stopRef }: { runner: SyncRunner; stopRef?: R
               ) : (
                 <Spinner className="size-4 text-running" />
               )}
-              {mode === "queue" ? "Kirim antrian berjalan" : "Auto kirim berjalan"}
+              {mode === "queue" ? words.queueRunning : words.autoRunning}
             </span>
             <span className="text-xs text-muted-foreground tabular-nums">
               {mode === "queue"
                 ? `${fmt(stats.processed)} / ${fmt(queueTotal)} diproses`
                 : `${fmt(stats.processed)} diproses`}
               {" · "}
-              <span className="text-success">{fmt(stats.ok)} terkirim</span>
+              <span className="text-success">
+                {fmt(stats.ok)} {words.ok}
+              </span>
               {stats.fail > 0 && (
                 <>
                   {" · "}
-                  <span className="text-destructive">{fmt(stats.fail)} gagal</span>
+                  <span className="text-destructive">
+                    {fmt(stats.fail)} {words.fail}
+                  </span>
                 </>
               )}
             </span>
@@ -86,18 +100,18 @@ export function RunStatus({ runner, stopRef }: { runner: SyncRunner; stopRef?: R
           ) : mode === "queue" ? (
             <Progress
               value={queueTotal ? (stats.processed / queueTotal) * 100 : 0}
-              aria-label="Progres kirim antrian"
+              aria-label={`Progres ${words.queue.toLowerCase()}`}
               className="h-1.5 bg-running/15 *:data-[slot=progress-indicator]:bg-running"
             />
           ) : (
             <p className="text-xs text-muted-foreground">
-              Saringan dikunci selama pengiriman. Jeda {SYNC_BATCH.pauseSecs} dtk tiap{" "}
+              Saringan dikunci selama {words.resolve ? "pencarian" : "pengiriman"}. Jeda {SYNC_BATCH.pauseSecs} dtk tiap{" "}
               {SYNC_BATCH.size} entri.
             </p>
           )}
         </div>
       ) : summary ? (
-        <Summary summary={summary} onDismiss={runner.dismissSummary} />
+        <Summary summary={summary} onDismiss={runner.dismissSummary} words={words} />
       ) : null}
     </div>
   );
@@ -106,9 +120,11 @@ export function RunStatus({ runner, stopRef }: { runner: SyncRunner; stopRef?: R
 function Summary({
   summary,
   onDismiss,
+  words,
 }: {
   summary: NonNullable<SyncRunner["summary"]>;
   onDismiss: () => void;
+  words: SyncWording;
 }) {
   const failed = summary.fail > 0;
   const boxRef = useRef<HTMLDivElement>(null);
@@ -119,13 +135,9 @@ function Summary({
     if (!active || active === document.body) boxRef.current?.focus({ preventScroll: true });
   }, []);
   const Icon = failed ? TriangleAlertIcon : CircleCheckIcon;
-  const KindIcon = summary.kind === "queue" ? ListChecksIcon : ZapIcon;
+  const KindIcon = summary.kind === "queue" ? (words.resolve ? ScanSearchIcon : ListChecksIcon) : ZapIcon;
   const title =
-    summary.kind === "queue"
-      ? "Kirim antrian selesai"
-      : summary.stopped
-        ? "Auto kirim dihentikan"
-        : "Auto kirim selesai";
+    summary.kind === "queue" ? words.queueDone : summary.stopped ? words.autoStopped : words.autoDone;
 
   return (
     <div
@@ -143,14 +155,18 @@ function Summary({
           {title}
         </p>
         <p className="text-xs text-pretty text-muted-foreground tabular-nums">
-          <span className="text-success">{fmt(summary.ok)} terkirim</span>
+          <span className="text-success">
+            {fmt(summary.ok)} {words.ok}
+          </span>
           {", "}
-          <span className={cn(failed && "text-destructive")}>{fmt(summary.fail)} gagal</span>
+          <span className={cn(failed && "text-destructive")}>
+            {fmt(summary.fail)} {words.fail}
+          </span>
           {summary.kind === "queue"
             ? ` dari ${fmt(summary.total)} baris di halaman ini.`
             : "."}
           {summary.kind === "auto" && summary.skipped > 0 && ` ${fmt(summary.skipped)} baris bercatatan dilewati.`}
-          {failed && " Baris yang ditolak Satu Sehat diberi catatan kuning otomatis — penyebabnya ada di Riwayat kirim."}
+          {failed && ` ${words.failNote}`}
         </p>
       </div>
       <Button variant="ghost" size="icon-xs" onClick={onDismiss} aria-label="Tutup ringkasan">

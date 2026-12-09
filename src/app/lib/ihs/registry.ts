@@ -53,6 +53,12 @@ export interface SyncColumn {
    * adanya.
    */
   valueMap?: Record<string, string>;
+  /**
+   * Kolom VIRTUAL: tidak dibaca dari tabel staging (tanpa SELECT) — nilainya
+   * diisi pengayaan server-side modul (mis. Practitioner "Profesi" dari master
+   * pegawai). Tanpa pengayaan, sel tetap kosong.
+   */
+  virtual?: boolean;
 }
 
 export interface IhsModuleSpec {
@@ -77,6 +83,12 @@ export interface IhsModuleSpec {
   searchCol?: string;
   searchLabel?: string;
   readyFlag: SyncReadyFlag; // flag "siap kirim"
+  /**
+   * Ekspresi SQL "siap" pengganti `readyFlag = 1` (konstanta registry, bukan
+   * input). Dipakai bila flag SIMGOS menyesatkan — mis. Practitioner: `get=1`
+   * justru menandai NIK rusak, jadi siap = NIK 16 digit (bisa dicari).
+   */
+  readyExpr?: string;
   orderCol: string; // kolom untuk ORDER BY DESC
   columns: SyncColumn[]; // kolom tambahan yang ditampilkan
   /** Kolom yang dikonversi ke boolean saat merakit payload FHIR. */
@@ -1378,9 +1390,11 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
   // Resource MASTER nasional: TIDAK dibuat (POST) dari sini — di-RESOLUSI dari
   // Satu Sehat berdasarkan NIK (GET /Practitioner?identifier=nik|<refId>), lalu
   // id + name + meta + dst. di-write-back ke `kemkes-ihs.practitioner` (kolom
-  // yang masih kosong). refId = NIK (PK). `get` = flag (siap fetch). `getDate`
-  // = kapan terakhir diproses → dipakai filter tanggal (timestamp). Tidak
-  // bergantung resource lain. Pencarian berdasarkan refId (NIK).
+  // yang masih kosong). refId = NIK (PK). `getDate` = kapan terakhir diproses
+  // → dipakai filter tanggal (timestamp). Tidak bergantung resource lain.
+  // Pencarian berdasarkan refId (NIK). "Siap" = NIK 16 digit yang belum ber-ID
+  // — flag `get` SIMGOS justru menandai NIK rusak, jadi tidak dipakai. Profesi
+  // (+ nama pegawai untuk baris belum ber-ID) diisi pengayaan dari master pegawai.
   practitioner: {
     module: "practitioner",
     resourceType: "Practitioner",
@@ -1389,18 +1403,24 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     keyLabel: "NIK",
     searchCol: "refId",
     searchLabel: "NIK",
-    readyFlag: "get",
+    readyFlag: null,
+    readyExpr: "`refId` REGEXP '^[0-9]{16}$'",
     orderCol: "getDate",
     columns: [
-      { col: "refId", label: "NIK", type: "code" },
       { col: "name", label: "Nama", type: "json-name" },
+      { col: "refId", label: "Profesi", type: "text", virtual: true },
       {
         col: "identifier",
         label: "No. Nakes",
         type: "code",
         jsonPath: "$[0].value",
       },
-      { col: "gender", label: "Gender", type: "code" },
+      {
+        col: "gender",
+        label: "Jenis kelamin",
+        type: "text",
+        valueMap: { male: "Laki-laki", female: "Perempuan", other: "Lainnya", unknown: "Tidak diketahui" },
+      },
       { col: "getDate", label: "Diperbarui", type: "date" },
     ],
     // Filter tanggal via kolom timestamp `getDate` (bukan encoding YYMMDD).

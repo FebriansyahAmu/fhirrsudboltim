@@ -64,6 +64,13 @@ export interface MockResourceConfig {
   detailBase?: string;
   /** Catatan awal: [modul, indeks baris, tanda, isi]. */
   seedNotes?: [string, number, string, string][];
+  /** Ubah baris tiruan setelah dibuat (mis. status siap = kunci valid). */
+  prepareRows?: (rows: MockRow[], module: string) => void;
+  /**
+   * Mode cari (GET by identifier + `module`/`key`): true = ditemukan (baris
+   * jadi ber-ID), false = bundle kosong + catatan kuning otomatis.
+   */
+  resolveFound?: (row: MockRow) => boolean;
 }
 
 const NAMES = [
@@ -131,6 +138,7 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
     const rows = buildRows(m, keyOf ? (n, i) => keyOf(n, i, mod) : undefined);
     // Tanpa prasyarat (mis. Medication) → tidak ada baris "Menunggu …".
     if (cfg.dependsOnLabel === null) for (const r of rows) if (r.state === "waiting") r.state = "pending";
+    cfg.prepareRows?.(rows, mod);
     DB[mod] = { rows, notes: {} };
   }
   const at = new Date().toISOString();
@@ -318,6 +326,34 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
     if (p.startsWith(`/api/fhir/${cfg.resourceType}`)) {
       await delay(450);
       if (method === "GET") {
+        // Mode cari dari panel: GET by identifier + penanda baris (module/key).
+        const rmod = url.searchParams.get("module");
+        const rkey = url.searchParams.get("key");
+        const rrow = cfg.resolveFound && rmod && rkey ? DB[rmod]?.rows.find((r) => r.key === rkey) : undefined;
+        if (rrow && rmod && cfg.resolveFound) {
+          postCount++;
+          if (postCount === 3) return json({ error: "Too many requests" }, 429, { "Retry-After": "3" });
+          const db = DB[rmod];
+          if (cfg.resolveFound(rrow)) {
+            rrow.state = "sent";
+            rrow.id = rrow.id ?? String(10009880000 + rrow.index * 37);
+            const n = db.notes[rrow.key];
+            if (n?.mark === "kuning") db.notes[rrow.key] = { ...n, mark: "hijau", note: `Selesai — ${cfg.resourceType} ditemukan di Satu Sehat (id ${rrow.id}).` };
+            return json({
+              resourceType: "Bundle",
+              type: "searchset",
+              total: 1,
+              entry: [{ resource: { resourceType: cfg.resourceType, id: rrow.id, ...cfg.payload(rrow, rmod, url.searchParams) } }],
+            });
+          }
+          db.notes[rrow.key] = {
+            mark: "kuning",
+            note: `Cari ${cfg.resourceType} by NIK: tidak ditemukan (HTTP 200, 0 hasil). NIK belum terdaftar sebagai tenaga kesehatan di Satu Sehat (SISDMK) — wajar untuk staf non-nakes. Hapus catatan ini untuk mencari lagi.`,
+            nik: null,
+            updatedAt: new Date().toISOString(),
+          };
+          return json({ resourceType: "Bundle", type: "searchset", total: 0, entry: [] });
+        }
         return json({
           resourceType: "Bundle",
           type: "searchset",

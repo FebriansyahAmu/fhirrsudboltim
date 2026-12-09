@@ -275,6 +275,15 @@ function keyInCond(
   };
 }
 
+/**
+ * Kondisi SQL "siap" sebuah modul: `readyExpr` (konstanta registry) atau
+ * `<readyFlag> = 1`; null bila modul tak punya konsep siap.
+ */
+function readyCond(spec: IhsModuleSpec): string | null {
+  if (spec.readyExpr) return `(${spec.readyExpr})`;
+  return spec.readyFlag ? `\`${ident(spec.readyFlag)}\` = 1` : null;
+}
+
 /** Bangun WHERE (filter status kirim + range tanggal + cari key) beserta paramnya. */
 function buildWhere(
   spec: IhsModuleSpec,
@@ -312,9 +321,12 @@ function buildWhere(
 
   if (filter === "terkirim") conds.push("id IS NOT NULL");
   else if (filter === "belum") conds.push("id IS NULL");
-  else if (filter === "siap" && spec.readyFlag) {
-    conds.push("id IS NULL");
-    conds.push(`\`${ident(spec.readyFlag)}\` = 1`);
+  else if (filter === "siap") {
+    const ready = readyCond(spec);
+    if (ready) {
+      conds.push("id IS NULL");
+      conds.push(ready);
+    }
   }
 
   const dk = keyDateConds(spec, range);
@@ -355,9 +367,8 @@ export async function getModuleSyncSummary(
   hideKeys?: string[],
 ): Promise<{ summary: SyncSummary; hidden: SyncSummary | null }> {
   const table = ident(spec.table);
-  const readySql = spec.readyFlag
-    ? `SUM(id IS NULL AND \`${ident(spec.readyFlag)}\` = 1)`
-    : "0";
+  const ready = readyCond(spec);
+  const readySql = ready ? `SUM(id IS NULL AND ${ready})` : "0";
   // Menunggu bila belum terkirim DAN salah satu referensi dependensi belum ada.
   const deps = depsOf(spec);
   const menungguSql = deps.length
@@ -516,7 +527,8 @@ function buildSelect(spec: IhsModuleSpec): string {
   (spec.keyCols ?? []).forEach((c, i) =>
     select.push(`\`${ident(c)}\` AS _kc${i}`),
   );
-  if (spec.readyFlag) select.push(`\`${ident(spec.readyFlag)}\` AS _ready`);
+  const ready = readyCond(spec);
+  if (ready) select.push(`(${ready}) AS _ready`);
   if (spec.attemptMatch)
     select.push(`\`${ident(spec.attemptMatch.nikCol)}\` AS _nik`);
   // Modul dependen-Encounter selalu punya kolom `nopen` (No. Pendaftaran) →
@@ -529,6 +541,8 @@ function buildSelect(spec: IhsModuleSpec): string {
     ),
   );
   spec.columns.forEach((c, i) => {
+    // Kolom virtual diisi pengayaan modul — tidak di-SELECT.
+    if (c.virtual) return;
     // Ekstrak skalar dari kolom JSON server-side → transfer ringan.
     select.push(`${colExpr(c.col, c.jsonPath)} AS \`col_${i}\``);
     // Sumber cadangan (mis. Observation.value[x]) — dikomposisi di JS.
@@ -564,7 +578,7 @@ async function finalizeRows(
     key: rowKey(spec, r),
     sent: r._id != null,
     satuSehatId: r._id != null ? String(r._id) : null,
-    ready: spec.readyFlag ? toNum(r._ready) === 1 : false,
+    ready: readyCond(spec) ? toNum(r._ready) === 1 : false,
     attempted:
       attempted != null &&
       r._id == null &&
@@ -597,6 +611,8 @@ async function finalizeRows(
 
   // Utamakan "Nama" dari master: staging bisa kosong (skeleton) atau termask.
   await enrichMasterName(spec, rows);
+  // Practitioner: Profesi (+ nama pegawai untuk baris belum ber-ID) dari master.
+  await enrichPractitionerStaff(spec, rows);
   // Encounter: subject bisa BASI — isi nama & lepas status "menunggu Patient"
   // bila pasiennya kini sudah punya IHS id.
   await enrichEncounterSubject(spec, rows);
@@ -908,6 +924,47 @@ async function enrichMasterName(
   for (const r of rows) {
     const nm = nameByKey.get(r.key);
     if (nm) r.cells[nameIdx] = { ...r.cells[nameIdx], value: nm };
+  }
+}
+
+/**
+ * Practitioner: isi kolom virtual "Profesi" (master.pegawai.PROFESI →
+ * referensi JENIS=36) dan — untuk baris belum ber-ID yang kolom JSON-nya
+ * kosong — "Nama" dari nama lengkap pegawai. Ditautkan via KTP pegawai
+ * (pegawai.kartu_identitas JENIS=1, NOMOR = NIK = key baris). Satu kueri
+ * batch, read-only. NIK ganda (dua NIP ber-KTP sama) → utamakan pegawai aktif.
+ */
+async function enrichPractitionerStaff(spec: IhsModuleSpec, rows: SyncRow[]): Promise<void> {
+  if (spec.module !== "practitioner") return;
+  const profIdx = spec.columns.findIndex((c) => c.virtual && c.label === "Profesi");
+  const nameIdx = spec.columns.findIndex((c) => c.type === "json-name");
+  const keys = [...new Set(rows.map((r) => r.key).filter((k) => /^[0-9]{1,30}$/.test(k)))];
+  if (profIdx < 0 || keys.length === 0) return;
+
+  const staff = await simgosQuery<{ nik: unknown; profesi: unknown; nama: unknown; st: unknown }>(
+    `SELECT ki.NOMOR AS nik, r.DESKRIPSI AS profesi, mp.STATUS AS st,
+            \`master\`.getNamaLengkapPegawai(mp.NIP) AS nama
+       FROM pegawai.kartu_identitas ki
+       JOIN \`master\`.pegawai mp ON mp.NIP = ki.NIP
+       LEFT JOIN \`master\`.referensi r ON r.JENIS = 36 AND r.ID = mp.PROFESI
+      WHERE ki.JENIS = 1 AND ki.NOMOR IN (${keys.map(() => "?").join(", ")})`,
+    keys,
+  );
+  const byNik = new Map<string, (typeof staff)[number]>();
+  for (const s of staff) {
+    const k = String(s.nik);
+    const prev = byNik.get(k);
+    if (!prev || (toNum(s.st) === 1 && toNum(prev.st) !== 1)) byNik.set(k, s);
+  }
+  for (const r of rows) {
+    const s = byNik.get(r.key);
+    if (!s) continue;
+    if (s.profesi != null && s.profesi !== "") {
+      r.cells[profIdx] = { ...r.cells[profIdx], value: String(s.profesi) };
+    }
+    if (nameIdx >= 0 && !r.sent && !r.cells[nameIdx].value && s.nama != null && s.nama !== "") {
+      r.cells[nameIdx] = { ...r.cells[nameIdx], value: String(s.nama) };
+    }
   }
 }
 

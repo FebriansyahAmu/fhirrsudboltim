@@ -177,7 +177,8 @@ function resolveTarget(
   const module = searchParams.get("module");
   const key = searchParams.get("key");
   if (!module || !key) return null;
-  if (module === "patient" || module === "encounter") return null;
+  // Practitioner: write-back & catatan punya jalurnya sendiri (practitioner-writeback).
+  if (module === "patient" || module === "encounter" || module === "practitioner") return null;
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) return null;
   const spec = getModuleSpec(module);
   if (!spec || spec.resourceType !== resource) return null;

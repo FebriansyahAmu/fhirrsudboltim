@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronRightIcon, DatabaseIcon, ListChecksIcon, WrenchIcon, ZapIcon } from "lucide-react";
+import { ChevronRightIcon, DatabaseIcon, ListChecksIcon, ScanSearchIcon, WrenchIcon, ZapIcon } from "lucide-react";
 import { toast } from "sonner";
 import { PagerBar } from "@/app/components/common/PagerBar";
 import { useReturnFocus } from "@/app/components/common/use-return-focus";
@@ -11,7 +11,6 @@ import {
   SYNC_PAGE_SIZE,
   isQueueEligible,
   unsentForFilter,
-  type ListQuery,
   type SummaryCounts,
 } from "@/app/lib/ihs/sync-client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -25,6 +24,7 @@ import { cn } from "@/lib/utils";
 import type { SyncExtension } from "./extension";
 import { NoteDialog } from "./NoteDialog";
 import { PayloadDialog } from "./PayloadDialog";
+import { ResolveDialog } from "./ResolveDialog";
 import { RunConfirmDialog } from "./RunConfirmDialog";
 import { RunStatus } from "./RunStatus";
 import { SyncTable } from "./SyncTable";
@@ -33,15 +33,9 @@ import { usePayload } from "./use-payload";
 import { useRowNote } from "./use-row-note";
 import { useSyncList } from "./use-sync-list";
 import { useSyncRunner, type RowRunState, type RunMode } from "./use-sync-runner";
+import { SEND_WORDING, resolveWording } from "./wording";
 
 const fmt = (n: number) => n.toLocaleString("id-ID");
-
-const FILTER_LABEL: Record<ListQuery["filter"], string> = {
-  semua: "semua status",
-  belum: "status Belum",
-  siap: "status Siap",
-  terkirim: "status Terkirim",
-};
 
 export interface SyncPanelProps {
   module: string;
@@ -84,7 +78,14 @@ export function SyncPanel({
   const [payloadFlag, setPayloadFlag] = useState(false);
   const payloadParams = ext?.payloadSwitch && payloadFlag ? `${ext.payloadSwitch.param}=1` : "";
   const list = useSyncList(module);
-  const runner = useSyncRunner(module, list, payloadParams);
+  const rv = ext?.resolve;
+  // Mode cari (resource master): GET by identifier menggantikan POST.
+  const words = useMemo(() => (rv ? resolveWording(rv) : SEND_WORDING), [rv]);
+  const runnerResolve = useMemo(
+    () => (rv ? { resourceType, identifierSystem: rv.identifierSystem, keyPattern: rv.keyPattern } : null),
+    [rv, resourceType],
+  );
+  const runner = useSyncRunner(module, list, payloadParams, runnerResolve);
   const payload = usePayload(module, payloadParams);
   const note = useRowNote(module, list);
   // Alat perbaikan data: sedang berjalan + status baris yang diprosesnya.
@@ -93,6 +94,8 @@ export function SyncPanel({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [rowFilterOn, setRowFilterOn] = useState(false);
   const [confirm, setConfirm] = useState<RunMode | null>(null);
+  // Mode cari: baris belum ber-ID membuka dialog "permintaan cari", bukan payload.
+  const [resolveKey, setResolveKey] = useState<string | null>(null);
   // Satu dialog terbuka pada satu waktu → satu penyimpan fokus cukup.
   const returnFocus = useReturnFocus();
   const stopBtnRef = useRef<HTMLButtonElement>(null);
@@ -114,10 +117,18 @@ export function SyncPanel({
   const dependsOn = data?.dependsOnLabels?.join(" & ") || data?.dependsOnLabel || "";
 
   const eligible = useMemo(
-    () => (data ? data.rows.filter((r) => isQueueEligible(r, notes)).length : 0),
-    [data, notes],
+    () =>
+      data
+        ? data.rows.filter((r) => isQueueEligible(r, notes) && (!rv || rv.keyPattern.test(r.key))).length
+        : 0,
+    [data, notes, rv],
   );
-  const autoEstimate = unsentForFilter(summary, query.filter);
+  // Mode cari: hanya kunci yang bisa dicari (= "Siap") yang ikut Auto cari.
+  const autoEstimate = rv
+    ? query.filter === "terkirim"
+      ? 0
+      : (summary?.siap ?? 0)
+    : unsentForFilter(summary, query.filter);
   const filtered =
     query.filter !== "semua" || Boolean(query.note || query.from || query.hideNoted || query.jenis || rowFilter);
 
@@ -143,28 +154,36 @@ export function SyncPanel({
     : !data
       ? "Memuat data…"
       : eligible === 0
-        ? "Tidak ada baris siap di halaman ini — yang terkirim, bercatatan, atau menunggu referensi dilewati"
+        ? rv
+          ? `Tidak ada ${rv.noun} siap dicari di halaman ini — yang punya ID, bercatatan, atau ber-${rv.invalidLabel} dilewati`
+          : "Tidak ada baris siap di halaman ini — yang terkirim, bercatatan, atau menunggu referensi dilewati"
         : null;
   const autoReason = busy
     ? busyReason
     : !data
       ? "Memuat data…"
       : query.note
-        ? "Matikan saringan catatan dulu — baris bercatatan tidak pernah dikirim otomatis"
+        ? `Matikan saringan catatan dulu — baris bercatatan tidak pernah ${rv ? "dicari" : "dikirim"} otomatis`
         : query.filter === "terkirim"
-          ? "Saringan Terkirim tidak berisi baris untuk dikirim"
+          ? `Saringan ${words.filters.terkirim.label} tidak berisi baris untuk ${rv ? "dicari" : "dikirim"}`
           : null;
 
   const dateScope = query.from ? (query.to && query.to !== query.from ? `${query.from} s/d ${query.to}` : query.from) : null;
   const keyScope = query.key ? `${searchLabel} berawalan “${query.key}”` : null;
   const jenisScope = query.jenis && jenisOption ? `jenis ${jenisOption.label}` : null;
-  const scope = [FILTER_LABEL[query.filter], jenisScope, dateScope, keyScope].filter(Boolean).join(" · ");
+  const statusScope = query.filter === "semua" ? "semua status" : `status ${words.filters[query.filter].label}`;
+  const scope = [statusScope, jenisScope, dateScope, keyScope].filter(Boolean).join(" · ");
   const PayloadSwitchIcon = ext?.payloadSwitch?.icon;
   const Tools = ext?.tools?.Component;
   const RowAction = ext?.RowAction;
 
   const openPayload = (key: string) => {
     returnFocus.capture();
+    // Mode cari: baris belum ber-ID belum punya payload — tampilkan permintaan cari.
+    if (rv && !data?.rows.find((r) => r.key === key)?.sent) {
+      setResolveKey(key);
+      return;
+    }
     payload.open(key);
   };
   // "Gunakan untuk PUT" hanya untuk baris terkirim (punya ID Satu Sehat).
@@ -204,27 +223,35 @@ export function SyncPanel({
           )}
           <ActionButton
             variant="outline"
-            icon={ListChecksIcon}
+            icon={rv ? ScanSearchIcon : ListChecksIcon}
             reason={queueReason}
-            hint={`Kirim ${fmt(eligible)} baris siap di halaman ini, satu per satu`}
+            hint={
+              rv
+                ? `Cari ${fmt(eligible)} ${rv.noun} siap di halaman ini di Satu Sehat, satu per satu`
+                : `Kirim ${fmt(eligible)} baris siap di halaman ini, satu per satu`
+            }
             onClick={() => {
               returnFocus.capture();
               setConfirm("queue");
             }}
           >
-            Kirim antrian
+            {words.queue}
             <span className="tabular-nums text-muted-foreground">{fmt(eligible)}</span>
           </ActionButton>
           <ActionButton
             icon={ZapIcon}
             reason={autoReason}
-            hint={`Kirim semua baris belum terkirim di seluruh halaman · jeda ${SYNC_BATCH.pauseSecs} dtk tiap ${SYNC_BATCH.size} entri`}
+            hint={
+              rv
+                ? `Cari semua ${rv.noun} siap di seluruh halaman · jeda ${SYNC_BATCH.pauseSecs} dtk tiap ${SYNC_BATCH.size} entri`
+                : `Kirim semua baris belum terkirim di seluruh halaman · jeda ${SYNC_BATCH.pauseSecs} dtk tiap ${SYNC_BATCH.size} entri`
+            }
             onClick={() => {
               returnFocus.capture();
               setConfirm("auto");
             }}
           >
-            Auto kirim
+            {words.auto}
           </ActionButton>
         </div>
         {/* min-w-0: item flex tidak melebar mengikuti isi → baris pemilih bisa digulir. */}
@@ -232,7 +259,7 @@ export function SyncPanel({
       </CardHeader>
 
       <CardContent className="space-y-3 pt-(--card-spacing)">
-        <CoverageMeter summary={summary} dependsOn={dependsOn} dated={Boolean(query.from)} />
+        <CoverageMeter summary={summary} dependsOn={dependsOn} dated={Boolean(query.from)} word={words.coverage} />
 
         <SyncToolbar
           query={query}
@@ -240,6 +267,7 @@ export function SyncPanel({
           loading={loading}
           busy={busy}
           jenis={ext?.jenis}
+          filterLabels={words.filters}
           rowFilter={
             jenisOption?.rowFilter
               ? { ...jenisOption.rowFilter, on: rowFilterOn, onChange: setRowFilterOn }
@@ -277,7 +305,7 @@ export function SyncPanel({
           </ToolsDisclosure>
         )}
 
-        <RunStatus runner={runner} stopRef={stopBtnRef} />
+        <RunStatus runner={runner} stopRef={stopBtnRef} words={words} />
 
         {list.error && data && (
           <Alert variant="destructive" className="py-2">
@@ -307,6 +335,8 @@ export function SyncPanel({
           }
           renderSentBadge={ext?.sentBadge}
           requiredCells={ext?.requiredCells}
+          statusHeader={words.statusHeader}
+          statusLabels={words.status}
         />
 
         {data && (
@@ -325,10 +355,22 @@ export function SyncPanel({
         payload={payload}
         keyLabel={keyLabel}
         resourceType={resourceType}
-        onUse={onUsePayload ? (p, src) => onUsePayload(p, { module, ...src }) : undefined}
+        // Mode cari: resource master tidak dikirim dari form → tanpa "Gunakan di form".
+        onUse={onUsePayload && !rv ? (p, src) => onUsePayload(p, { module, ...src }) : undefined}
         putId={putId}
         onCloseAutoFocus={returnFocus.onCloseAutoFocus}
       />
+      {rv && (
+        <ResolveDialog
+          resolveKey={resolveKey}
+          keyLabel={keyLabel}
+          resourceType={resourceType}
+          resolve={rv}
+          note={resolveKey ? (notes[resolveKey] ?? null) : null}
+          onClose={() => setResolveKey(null)}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+        />
+      )}
       <NoteDialog
         editor={note}
         keyLabel={keyLabel}
@@ -340,6 +382,8 @@ export function SyncPanel({
         queueCount={eligible}
         autoEstimate={autoEstimate}
         scope={scope}
+        words={words}
+        resolve={rv}
         onConfirm={run}
         onCancel={() => setConfirm(null)}
         onCloseAutoFocus={(e) => {
@@ -511,10 +555,13 @@ function CoverageMeter({
   summary,
   dependsOn,
   dated,
+  word,
 }: {
   summary: SummaryCounts | null;
   dependsOn: string;
   dated: boolean;
+  /** Kata cakupan, mis. "terkirim" / "punya ID". */
+  word: string;
 }) {
   if (!summary) return <div className="h-9" aria-hidden />;
   const pct = summary.total ? (summary.terkirim / summary.total) * 100 : 0;
@@ -525,7 +572,7 @@ function CoverageMeter({
         <p className="text-sm">
           <span className="font-heading text-lg font-semibold tabular-nums">{pctLabel}%</span>{" "}
           <span className="text-muted-foreground">
-            terkirim · {fmt(summary.terkirim)} dari {fmt(summary.total)} baris{dated ? " pada rentang ini" : ""}
+            {word} · {fmt(summary.terkirim)} dari {fmt(summary.total)} baris{dated ? " pada rentang ini" : ""}
           </span>
         </p>
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">

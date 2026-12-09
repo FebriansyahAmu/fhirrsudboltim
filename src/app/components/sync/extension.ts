@@ -47,10 +47,31 @@ export interface SyncRowActionProps {
 }
 
 /**
+ * Mode CARI (resource master nasional, mis. Practitioner): baris tidak dikirim
+ * (POST) melainkan dicari by identifier — GET `<resourceType>?identifier=
+ * <system>|<key>`. Server menulis balik ID bila ditemukan dan memberi catatan
+ * kuning otomatis bila tidak, agar antrian tidak mencarinya berulang.
+ */
+export interface SyncResolve {
+  /** Sistem identifier pencarian, mis. `https://fhir.kemkes.go.id/id/nik`. */
+  identifierSystem: string;
+  /** Kunci yang bisa dicari (mis. NIK 16 digit); baris lain dilewati antrian. */
+  keyPattern: RegExp;
+  /** Status baris belum ber-ID yang kuncinya tidak lolos pola, mis. "NIK tidak valid". */
+  invalidLabel: string;
+  /** Kata benda baris untuk tombol & dialog, mis. "NIK". */
+  noun: string;
+  /** Penjelasan singkat di dialog cari (apa yang terjadi bila ditemukan). */
+  foundNote: string;
+}
+
+/**
  * Perluasan opsional panel sinkron untuk modul dengan alat khusus (mis.
  * Observation). Semua bagian opsional; panel tanpa perluasan tidak berubah.
  */
 export interface SyncExtension {
+  /** Mode cari (GET by identifier) menggantikan kirim (POST). */
+  resolve?: SyncResolve;
   /** Sub-saringan jenis bersegmen di baris saringan. */
   jenis?: { label: string; options: readonly SyncJenisOption[] };
   /**
