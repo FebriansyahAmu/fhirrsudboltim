@@ -235,13 +235,23 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     columns: [
       { col: "patient", label: "Pasien", type: "text", jsonPath: "$.display" },
       { col: "code", label: "Alergen", type: "text", jsonPath: "$.coding[0].display" },
+      // Kategori dari riwayat_alergi.JENIS; kosong → `[null]` → ditolak Satu Sehat
+      // (Rule 10075) → chip "Kosong" (requiredCells di klien). Status klinis
+      // selalu active/confirmed → tidak ditampilkan.
       {
-        col: "clinicalStatus",
-        label: "Status",
-        type: "code",
-        jsonPath: "$.coding[0].code",
+        col: "category",
+        label: "Kategori",
+        type: "text",
+        jsonPath: "$[0]",
+        valueMap: {
+          null: "",
+          medication: "Obat",
+          food: "Makanan",
+          environment: "Lingkungan",
+          biologic: "Biologis",
+        },
       },
-      { col: "nopen", label: "No. Pendaftaran", type: "code" },
+      { col: "code", label: "Keterangan", type: "text", jsonPath: "$.text", valueMap: { null: "", "-": "" } },
       { col: "recordedDate", label: "Direkam", type: "date" },
     ],
     // AllergyIntolerance dikirim BERDASARKAN encounter → butuh encounter.reference.

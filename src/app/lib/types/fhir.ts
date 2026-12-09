@@ -479,7 +479,8 @@ export interface AllergyIntolerancePayload {
    */
   identifier?: FhirIdentifier[];
 
-  clinicalStatus: { coding: FhirCoding[] };
+  /** Wajib kecuali verifikasi `entered-in-error` — saat itu DILARANG (invarian ait-1/ait-2). */
+  clinicalStatus?: { coding: FhirCoding[] };
 
   verificationStatus: { coding: FhirCoding[] };
   category?: AllergyIntoleranceCategory[];
