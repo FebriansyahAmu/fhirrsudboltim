@@ -13,6 +13,10 @@
 //   • module=medication + action=check → BACA saja (checkMedication)
 //   • module=medication + action=build → CALL proc SIMGOS pembangun `medication`
 //     untuk satu jendela tanggal lampau (backfill resep/penyerahan terlewat).
+//   • module=medication-request + action=check → BACA saja
+//     (checkMedicationRequest); tanpa aksi tulis.
+//   • module=medication-dispense + action=check → BACA saja
+//     (checkMedicationDispense: SIMGOS + log kirim); tanpa aksi tulis.
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
@@ -41,6 +45,8 @@ import {
 } from "@/app/lib/dal/medication-writeback";
 import { buildMedicationForDate } from "@/app/lib/dal/medication-build";
 import { checkMedication } from "@/app/lib/dal/medication-check";
+import { checkMedicationRequest } from "@/app/lib/dal/medication-request-check";
+import { checkMedicationDispense } from "@/app/lib/dal/medication-dispense-check";
 import {
   checkEpisodeOfCare,
   reconcileEpisodeOfCareBacklog,
@@ -147,6 +153,49 @@ export async function POST(
       return NextResponse.json({ updated, pilot: limit != null, done: true });
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Gagal memproses QuestionnaireResponse";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  // MedicationRequest: hanya PERIKSA (baca saja). Resep dibuat trigger SIMGOS
+  // dari obat resep terkirim — aksi tulisnya ada di modul medication.
+  if (module === "medication-request") {
+    let action: string | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+    } catch {
+      // tanpa body → ditolak di bawah.
+    }
+    if (action !== "check") {
+      return NextResponse.json({ error: "Aksi tidak didukung untuk MedicationRequest" }, { status: 400 });
+    }
+    try {
+      return NextResponse.json(await checkMedicationRequest());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memeriksa MedicationRequest";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  // MedicationDispense: hanya PERIKSA (baca saja). Penyerahan dibuat trigger
+  // SIMGOS dari obat penyerahan terkirim; satuan BZA & apoteker diperbaiki di
+  // master SIMGOS, resep lewat modul medication-request.
+  if (module === "medication-dispense") {
+    let action: string | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+    } catch {
+      // tanpa body → ditolak di bawah.
+    }
+    if (action !== "check") {
+      return NextResponse.json({ error: "Aksi tidak didukung untuk MedicationDispense" }, { status: 400 });
+    }
+    try {
+      return NextResponse.json(await checkMedicationDispense());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memeriksa MedicationDispense";
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }

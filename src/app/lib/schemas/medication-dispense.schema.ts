@@ -1,21 +1,33 @@
 /**
  * lib/schemas/medication-dispense.schema.ts
  *
- * Yup validation schema untuk form MedicationDispense (penyerahan obat).
- * Pola konsisten dengan medication-request.schema.ts.
- *
+ * Validasi form MedicationDispense (penyerahan obat).
  * Referensi FHIR: https://www.hl7.org/fhir/medicationdispense.html
- * Contoh payload: Postman "00. FHIR Resource - Contoh Penggunaan" →
- *   Resource → MedicationDispense.
+ *
+ * Data SIMGOS (trigger `medication_dispanse_before_update`): 100% `completed`
+ * + kategori `outpatient`, apoteker (performer), lokasi depo farmasi, jumlah +
+ * satuan BZA, lama pakai (daysSupply), jadwal & dosis dari signa, dan resep
+ * (authorizingPrescription — wajib, Rule 10393). Satuan tanpa sistem ditolak
+ * (Rule 10050 jumlah / 10357 dosis) → form selalu memakai satuan bersistem.
+ *
+ * Waktu disiapkan/diserahkan berupa jam dinding WITA ("YYYY-MM-DDTHH:mm"),
+ * diubah ke dateTime ber-offset saat payload dirakit (lib/datetime-wita.ts).
  */
 
 import * as Yup from "yup";
+import { parseWallClock, toWallClock } from "@/app/lib/datetime-wita";
+import {
+  IHS_ID_REGEX,
+  UUID_REGEX,
+  dosageFormFields,
+  optionalIhs,
+  optionalUuid,
+  parseDecimal,
+  parsePositiveInt,
+  type PeriodUnit,
+} from "./medication-request.schema";
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const NUMBER_REGEX = /^-?\d+(\.\d+)?$/;
-
-const STATUS = [
+export const MD_STATUSES = [
   "preparation",
   "in-progress",
   "cancelled",
@@ -26,112 +38,140 @@ const STATUS = [
   "declined",
   "unknown",
 ] as const;
+export type MdStatus = (typeof MD_STATUSES)[number];
 
-const optionalUuid = (label: string) =>
+export const MD_CATEGORIES = ["outpatient", "inpatient", "community", "discharge"] as const;
+export type MdCategory = (typeof MD_CATEGORIES)[number];
+
+const requiredUuid = (label: string, why: string) =>
   Yup.string()
-    .optional()
-    .default(undefined)
-    .test(`uuid-if-present-${label}`, `${label} harus dalam format UUID`, (v) => {
-      if (!v) return true;
-      return UUID_REGEX.test(v);
-    })
-    .trim();
+    .trim()
+    .required(`${label} wajib diisi — ${why}`)
+    .matches(UUID_REGEX, `${label} harus UUID (36 karakter) dari Satu Sehat`);
+
+const requiredIhs = (label: string, why: string) =>
+  Yup.string()
+    .trim()
+    .required(`${label} wajib diisi — ${why}`)
+    .matches(IHS_ID_REGEX, `${label} hanya huruf, angka, dan strip`);
+
+const wallClock = (label: string) =>
+  Yup.string()
+    .default("")
+    .required(`${label} wajib diisi`)
+    .test("wall-clock", `${label} tidak valid`, (v) => parseWallClock(v) !== null);
 
 // ─────────────────────────────────────────────
-// Schema: POST / PUT / PATCH
+// POST / PUT
 // ─────────────────────────────────────────────
 
 export const medicationDispenseFormSchema = Yup.object({
-  medicationDispenseId: optionalUuid("MedicationDispense ID"),
+  medicationDispenseId: optionalUuid("ID MedicationDispense"),
 
+  // ── Identifikasi ──
+  prescriptionNo: Yup.string().trim().default("").max(64, "Maksimal 64 karakter"),
+  itemNo: Yup.string().trim().default("").max(64, "Maksimal 64 karakter"),
+
+  // ── Rujukan ──
+  medicationId: requiredUuid("ID Medication", "obat penyerahan harus terkirim dulu"),
+  medicationDisplay: Yup.string().trim().default("").max(300, "Maksimal 300 karakter"),
+  patientId: requiredIhs("ID pasien", "subject"),
+  patientDisplay: Yup.string().trim().default("").max(200, "Maksimal 200 karakter"),
+  encounterId: requiredUuid("ID Encounter", "context kunjungan"),
+  requestId: requiredUuid("ID MedicationRequest", "resep wajib (Rule 10393)"),
+
+  // ── Penyerahan ──
+  performerId: requiredIhs("ID apoteker", "performer"),
+  performerDisplay: Yup.string().trim().default("").max(200, "Maksimal 200 karakter"),
+  locationId: optionalUuid("ID lokasi"),
+  locationDisplay: Yup.string().trim().default("").max(200, "Maksimal 200 karakter"),
   status: Yup.string()
-    .oneOf(STATUS as unknown as string[], "Status tidak valid")
-    .required("Status wajib dipilih"),
-
-  categoryCode: Yup.string().required("Kode kategori wajib diisi").trim(),
-  categoryDisplay: Yup.string()
-    .required("Nama kategori wajib diisi")
-    .max(100, "Nama kategori maksimal 100 karakter")
-    .trim(),
-
-  // Referensi Medication (obat harus terkirim dulu)
-  medicationId: Yup.string().required("Medication ID wajib diisi").trim(),
-  medicationDisplay: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(500, "Nama obat maksimal 500 karakter")
-    .trim(),
-
-  // Referensi Pasien
-  subjectPatientId: Yup.string().required("Patient ID wajib diisi").trim(),
-  subjectDisplay: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(200, "Nama pasien maksimal 200 karakter")
-    .trim(),
-
-  // Referensi Encounter (context)
-  encounterId: Yup.string().required("Encounter ID wajib diisi").trim(),
-
-  // Referensi MedicationRequest (authorizingPrescription — resep harus terkirim dulu)
-  prescriptionId: Yup.string().required("MedicationRequest ID wajib diisi").trim(),
-
-  // Pelaksana (Practitioner) & Lokasi (apotek) — opsional
-  performerId: Yup.string().optional().default(undefined).trim(),
-  locationId: Yup.string().optional().default(undefined).trim(),
-
-  // Jumlah diserahkan (quantity)
-  quantityValue: Yup.string()
-    .optional()
-    .default(undefined)
-    .test("is-number", "Jumlah harus berupa angka", (v) => {
-      if (!v) return true;
-      return NUMBER_REGEX.test(v.trim());
-    }),
-  quantityUnit: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(50, "Satuan maksimal 50 karakter")
-    .trim(),
-
+    .oneOf(MD_STATUSES as unknown as string[], "Pilih status")
+    .required("Pilih status"),
+  category: Yup.string()
+    .oneOf(MD_CATEGORIES as unknown as string[], "Pilih kategori")
+    .required("Pilih kategori"),
+  whenPrepared: wallClock("Waktu disiapkan"),
+  handedSame: Yup.boolean().default(true),
   whenHandedOver: Yup.string()
-    .required("Waktu penyerahan wajib diisi")
-    .test("valid-date", "Waktu tidak valid", (v) => {
-      if (!v) return false;
-      return !isNaN(new Date(v).getTime());
+    .default("")
+    .when("handedSame", {
+      is: false,
+      then: () =>
+        wallClock("Waktu diserahkan").test(
+          "after-prepared",
+          "Waktu diserahkan tidak boleh sebelum waktu disiapkan",
+          function (v) {
+            const prepared = parseWallClock(this.parent.whenPrepared);
+            const handed = parseWallClock(v);
+            // "YYYY-MM-DDTHH:mm" ternormalisasi → urutan leksikal = urutan waktu.
+            return !prepared || !handed || toWallClock(handed) >= toWallClock(prepared);
+          },
+        ),
     }),
+  quantityValue: Yup.string()
+    .trim()
+    .required("Jumlah wajib diisi")
+    .test("decimal", "Jumlah berupa angka, mis. 10 atau 0,5", (v) => {
+      const n = parseDecimal(v);
+      return n !== null && n > 0;
+    }),
+  quantityUnit: Yup.string().required("Pilih satuan jumlah"),
+  supplyDays: Yup.string()
+    .trim()
+    .default("")
+    .test("int", "Lama pemakaian berupa bilangan bulat ≥ 1", (v) => !v || parsePositiveInt(v) !== null),
+
+  // ── Aturan pakai ──
+  ...dosageFormFields,
 });
 
-export type MedicationDispenseFormValues = {
-  medicationDispenseId?: string;
-  status: (typeof STATUS)[number];
-  categoryCode: string;
-  categoryDisplay: string;
+export interface MedicationDispenseFormValues {
+  medicationDispenseId: string;
+  prescriptionNo: string;
+  itemNo: string;
   medicationId: string;
-  medicationDisplay?: string;
-  subjectPatientId: string;
-  subjectDisplay?: string;
+  medicationDisplay: string;
+  patientId: string;
+  patientDisplay: string;
   encounterId: string;
-  prescriptionId: string;
-  performerId?: string;
-  locationId?: string;
-  quantityValue?: string;
-  quantityUnit?: string;
+  requestId: string;
+  performerId: string;
+  performerDisplay: string;
+  locationId: string;
+  locationDisplay: string;
+  status: MdStatus;
+  category: MdCategory;
+  whenPrepared: string;
+  handedSame: boolean;
   whenHandedOver: string;
-};
+  quantityValue: string;
+  quantityUnit: string;
+  supplyDays: string;
+  route: string;
+  dosageText: string;
+  patientInstruction: string;
+  timingSet: boolean;
+  frequency: string;
+  period: string;
+  periodUnit: PeriodUnit;
+  doseSet: boolean;
+  doseValue: string;
+  doseUnit: string;
+}
 
 // ─────────────────────────────────────────────
-// Schema: GET (parameter query saja)
+// GET (ID, atau pasien / resep)
 // ─────────────────────────────────────────────
 
 export const medicationDispenseGetSchema = Yup.object({
-  medicationDispenseId: optionalUuid("MedicationDispense ID").default(undefined),
-  patientId: Yup.string().optional().default(undefined).trim(),
-  prescriptionId: Yup.string().optional().default(undefined).trim(),
+  medicationDispenseId: optionalUuid("ID MedicationDispense"),
+  patientId: optionalIhs("ID pasien"),
+  requestId: optionalUuid("ID MedicationRequest"),
 });
 
-export type MedicationDispenseGetValues = {
-  medicationDispenseId?: string;
-  patientId?: string;
-  prescriptionId?: string;
-};
+export interface MedicationDispenseGetValues {
+  medicationDispenseId: string;
+  patientId: string;
+  requestId: string;
+}

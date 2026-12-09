@@ -529,6 +529,18 @@ export default function UiPreview() {
               <ArrowRightIcon data-icon="inline-end" aria-hidden />
             </Link>
           </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/medication-request">
+              Buka pratinjau MedicationRequest
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/ui-preview/medication-dispense">
+              Buka pratinjau MedicationDispense
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            </Link>
+          </Button>
         </div>
       </Section>
 
