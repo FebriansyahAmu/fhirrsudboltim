@@ -27,6 +27,8 @@
 //     kirim + catatan baris); tanpa aksi tulis.
 //   • module=practitioner + action=check → BACA saja (checkPractitioner:
 //     SIMGOS pegawai + log cari + catatan baris); tanpa aksi tulis.
+//   • module=location | location-room | location-bed + action=check → BACA
+//     saja (checkLocation: tiga jenjang + sinkron SIMGOS + log kirim).
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
@@ -62,6 +64,8 @@ import { checkAllergyIntolerance } from "@/app/lib/dal/allergy-intolerance-check
 import { checkDiagnosticReport } from "@/app/lib/dal/diagnostic-report-check";
 import { checkPatient } from "@/app/lib/dal/patient-check";
 import { checkPractitioner } from "@/app/lib/dal/practitioner-check";
+import { checkLocation } from "@/app/lib/dal/location-check";
+import { isLocationModule } from "@/app/lib/ihs/location-payload";
 import {
   checkEpisodeOfCare,
   reconcileEpisodeOfCareBacklog,
@@ -293,6 +297,25 @@ export async function POST(
       return NextResponse.json(await checkPractitioner());
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Gagal memeriksa Practitioner";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  if (isLocationModule(module)) {
+    let action: string | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+    } catch {
+      // tanpa body → ditolak di bawah.
+    }
+    if (action !== "check") {
+      return NextResponse.json({ error: "Aksi tidak didukung untuk Location" }, { status: 400 });
+    }
+    try {
+      return NextResponse.json(await checkLocation());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memeriksa Location";
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }

@@ -1,231 +1,153 @@
 /**
  * lib/schemas/location.schema.ts
  *
- * Yup validation schema untuk form Location.
- * Pola konsisten dengan schema modul lain di codebase ini.
- *
- * Struktur payload Location Satu Sehat:
- *   - identifier         : nomor lokasi lokal fasilitas (system pakai Org_id dari env)
- *   - status             : active | suspended | inactive
- *   - name               : nama lokasi (wajib)
- *   - description        : deskripsi (opsional)
- *   - mode               : instance | kind
- *   - telecom            : 3 field tetap — phone, email, url (pakai "work")
- *   - physicalType       : kode tipe fisik lokasi (ro, wa, bu, dll.)
- *   - position           : koordinat GPS (latitude, longitude, altitude) — opsional
- *   - managingOrganization: referensi Org_Poli — diinput user
- *
+ * Validasi form Location (ruangan, kamar, tempat tidur).
  * Referensi FHIR: https://www.hl7.org/fhir/location.html
+ *
+ * Data SIMGOS (trigger `location*_before_insert/_update`): identifier
+ * `location/{org}`, nama, status, tipe fisik (si/ro/bd), managingOrganization,
+ * partOf (lokasi induk), dan — untuk kamar & tempat tidur — kelas layanan
+ * (extension LocationServiceClass). Tempat tidur membawa hunian
+ * (operationalStatus v2-0116).
+ *
+ * Koordinat diisi sebagai teks desimal (bukan `type=number`) agar tidak
+ * berubah oleh roda gulir/spinner dan tetap menerima tanda minus.
  */
 
 import * as Yup from "yup";
+import { IHS_ID_REGEX, UUID_REGEX, optionalUuid } from "./medication-request.schema";
 
-// ─────────────────────────────────────────────
-// Regex constants
-// ─────────────────────────────────────────────
-
-/** UUID v4 */
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Identifier lokal — alphanumeric, strip, underscore */
-const LOCAL_ID_REGEX = /^[a-zA-Z0-9\-_]{1,50}$/;
-
-// ─────────────────────────────────────────────
-// Helper: UUID opsional
-// ─────────────────────────────────────────────
-
-const optionalUuid = (label: string) =>
-  Yup.string()
-    .optional()
-    .default(undefined)
-    .test(
-      `uuid-if-present-${label}`,
-      `${label} harus dalam format UUID`,
-      (value) => {
-        if (!value) return true;
-        return UUID_REGEX.test(value);
-      },
-    )
-    .trim();
-
-// ─────────────────────────────────────────────
-// Enum values
-// ─────────────────────────────────────────────
-
-export const LOCATION_STATUS_VALUES = [
-  "active",
-  "suspended",
-  "inactive",
-] as const;
+export const LOCATION_STATUS_VALUES = ["active", "suspended", "inactive"] as const;
 export type LocationStatus = (typeof LOCATION_STATUS_VALUES)[number];
 
 export const LOCATION_MODE_VALUES = ["instance", "kind"] as const;
 export type LocationMode = (typeof LOCATION_MODE_VALUES)[number];
 
-/**
- * Kode tipe fisik lokasi dari CodeSystem location-physical-type HL7.
- */
-export const LOCATION_PHYSICAL_TYPE_CODES = [
-  "si",   // Site
-  "bu",   // Building
-  "wi",   // Wing
-  "wa",   // Ward
-  "lvl",  // Level
-  "co",   // Corridor
-  "ro",   // Room
-  "bd",   // Bed
-  "ve",   // Vehicle
-  "ho",   // House
-  "ca",   // Cabinet
-  "rd",   // Road
-  "area", // Area
-  "jdn",  // Junction
-] as const;
+/** Tipe fisik (location-physical-type) yang relevan untuk rumah sakit. */
+export const LOCATION_PHYSICAL_TYPE_CODES = ["si", "bu", "wi", "lvl", "wa", "ro", "bd"] as const;
 export type LocationPhysicalTypeCode = (typeof LOCATION_PHYSICAL_TYPE_CODES)[number];
 
-export const LOCATION_PHYSICAL_TYPE_DISPLAY: Record<LocationPhysicalTypeCode, string> = {
-  si: "Site",
-  bu: "Building",
-  wi: "Wing",
-  wa: "Ward",
-  lvl: "Level",
-  co: "Corridor",
-  ro: "Room",
-  bd: "Bed",
-  ve: "Vehicle",
-  ho: "House",
-  ca: "Cabinet",
-  rd: "Road",
-  area: "Area",
-  jdn: "Junction",
-};
+/** Hunian tempat tidur (v2-0116); "" = tidak dikirim. */
+export const LOCATION_OPERATIONAL_CODES = ["U", "O", "C", "H", "I", "K"] as const;
+export type LocationOperationalCode = (typeof LOCATION_OPERATIONAL_CODES)[number];
+
+/** Kelas layanan rawat inap (locationServiceClass-Inpatient); "" = tidak dikirim. */
+export const LOCATION_SERVICE_CLASSES = ["1", "2", "3", "vip", "vvip"] as const;
+export type LocationServiceClass = (typeof LOCATION_SERVICE_CLASSES)[number];
+
+/** Identifier lokal (SIMGOS: `<id>-<induk>` atau kode ruangan). */
+const LOCAL_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+/** Angka desimal bertanda, mis. 0.7234 atau -124.512. */
+const DECIMAL_REGEX = /^-?\d{1,3}(\.\d{1,10})?$/;
+
+const optionalDecimal = (label: string, min: number, max: number) =>
+  Yup.string()
+    .trim()
+    .default("")
+    .test("decimal", `${label} berupa angka desimal, pakai titik — mis. ${min < -90 ? "124.512" : "0.723"}`, (v) => !v || DECIMAL_REGEX.test(v))
+    .test("range", `${label} antara ${min} dan ${max}`, (v) => !v || !DECIMAL_REGEX.test(v) || (Number(v) >= min && Number(v) <= max));
 
 // ─────────────────────────────────────────────
-// Schema: POST / PUT / PATCH
+// POST / PUT
 // ─────────────────────────────────────────────
 
 export const locationFormSchema = Yup.object({
-  // ── Identifikasi resource (hanya untuk PUT/PATCH) ──
-  locationId: optionalUuid("Location ID"),
-
-  // ── Identifier lokal ──
+  locationId: optionalUuid("ID Location"),
   identifierValue: Yup.string()
-    .required("Kode lokasi wajib diisi")
-    .matches(
-      LOCAL_ID_REGEX,
-      "Kode hanya boleh huruf, angka, strip, atau underscore (maks. 50 karakter)",
-    )
-    .trim(),
-
-  // ── Status & mode ──
-  status: Yup.string()
-    .oneOf(LOCATION_STATUS_VALUES, "Status tidak valid")
-    .required("Status wajib dipilih"),
-
-  mode: Yup.string()
-    .oneOf(LOCATION_MODE_VALUES, "Mode tidak valid")
-    .required("Mode wajib dipilih"),
-
-  // ── Nama & deskripsi ──
-  name: Yup.string()
-    .required("Nama lokasi wajib diisi")
-    .max(200, "Nama lokasi maksimal 200 karakter")
-    .trim(),
-
-  description: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(500, "Deskripsi maksimal 500 karakter")
-    .trim(),
-
-  // ── Tipe fisik ──
-  physicalTypeCode: Yup.string()
-    .oneOf(LOCATION_PHYSICAL_TYPE_CODES, "Tipe fisik tidak valid")
-    .required("Tipe fisik wajib dipilih"),
-
-  // ── Telecom ──
-  telecomPhone: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(20, "Nomor telepon maksimal 20 karakter")
-    .trim(),
-
-  telecomEmail: Yup.string()
-    .optional()
-    .default(undefined)
-    .email("Format email tidak valid")
-    .max(100, "Email maksimal 100 karakter")
-    .trim(),
-
-  telecomUrl: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(200, "URL maksimal 200 karakter")
-    .trim(),
-
-  // ── Posisi / koordinat GPS (opsional) ──
-  latitude: Yup.number()
-    .optional()
-    .typeError("Latitude harus berupa angka")
-    .min(-90, "Latitude antara -90 dan 90")
-    .max(90, "Latitude antara -90 dan 90"),
-
-  longitude: Yup.number()
-    .optional()
-    .typeError("Longitude harus berupa angka")
-    .min(-180, "Longitude antara -180 dan 180")
-    .max(180, "Longitude antara -180 dan 180"),
-
-  altitude: Yup.number()
-    .optional()
-    .typeError("Altitude harus berupa angka")
-    .default(0),
-
-  // ── Managing Organization (Org_Poli) ──
+    .trim()
+    .required("Kode lokasi wajib diisi — nilai identifier di sistem fasilitas")
+    .matches(LOCAL_ID_REGEX, "Hanya huruf, angka, titik, strip, dan garis bawah"),
+  physicalType: Yup.string()
+    .oneOf(LOCATION_PHYSICAL_TYPE_CODES, "Pilih tipe fisik")
+    .required("Pilih tipe fisik"),
+  name: Yup.string().trim().required("Nama lokasi wajib diisi").max(150, "Nama maksimal 150 karakter"),
+  description: Yup.string().trim().default("").max(500, "Deskripsi maksimal 500 karakter"),
+  status: Yup.string().oneOf(LOCATION_STATUS_VALUES, "Pilih status").required("Pilih status"),
+  mode: Yup.string().oneOf(LOCATION_MODE_VALUES, "Pilih mode").required("Pilih mode"),
+  operationalStatus: Yup.string()
+    .default("")
+    .oneOf(["", ...LOCATION_OPERATIONAL_CODES], "Hunian tidak dikenal"),
+  serviceClass: Yup.string()
+    .default("")
+    .oneOf(["", ...LOCATION_SERVICE_CLASSES], "Kelas layanan tidak dikenal"),
+  partOfId: Yup.string()
+    .trim()
+    .default("")
+    .test("uuid", "ID lokasi induk harus UUID (36 karakter) dari Satu Sehat", (v) => !v || UUID_REGEX.test(v)),
+  partOfDisplay: Yup.string().trim().default("").max(150, "Maksimal 150 karakter"),
   managingOrganizationId: Yup.string()
-    .required("Organization ID wajib diisi")
-    .trim(),
+    .trim()
+    .required("Organisasi pengelola wajib diisi — unit yang mengelola lokasi ini")
+    .matches(IHS_ID_REGEX, "ID Organization hanya huruf, angka, dan strip"),
+  telecomPhone: Yup.string()
+    .trim()
+    .default("")
+    .test("phone", "Nomor telepon hanya angka, spasi, +, atau strip (6–20 karakter)", (v) => !v || /^[+\d][\d\s-]{5,19}$/.test(v)),
+  telecomEmail: Yup.string().trim().default("").email("Format email tidak valid, mis. ruang@rsud.go.id").max(100),
+  telecomUrl: Yup.string().trim().default("").max(200, "URL maksimal 200 karakter"),
+  latitude: optionalDecimal("Latitude", -90, 90),
+  longitude: optionalDecimal("Longitude", -180, 180),
+  altitude: Yup.string()
+    .trim()
+    .default("")
+    .test("alt", "Altitude berupa angka, mis. 0 atau 12.5", (v) => !v || /^-?\d{1,5}(\.\d{1,4})?$/.test(v)),
+}).test("position-pair", "", function (v) {
+  // Koordinat harus berpasangan: latitude & longitude sama-sama diisi atau kosong.
+  const lat = (v.latitude ?? "").trim();
+  const lng = (v.longitude ?? "").trim();
+  if (Boolean(lat) === Boolean(lng)) return true;
+  return this.createError({
+    path: lat ? "longitude" : "latitude",
+    message: "Isi latitude dan longitude bersamaan — atau kosongkan keduanya",
+  });
 });
 
 export type LocationFormValues = {
-  locationId?: string;
+  locationId: string;
   identifierValue: string;
+  physicalType: LocationPhysicalTypeCode;
+  name: string;
+  description: string;
   status: LocationStatus;
   mode: LocationMode;
-  name: string;
-  description?: string;
-  physicalTypeCode: LocationPhysicalTypeCode;
-  telecomPhone?: string;
-  telecomEmail?: string;
-  telecomUrl?: string;
-  latitude?: number;
-  longitude?: number;
-  altitude?: number;
+  operationalStatus: "" | LocationOperationalCode;
+  serviceClass: "" | LocationServiceClass;
+  partOfId: string;
+  partOfDisplay: string;
   managingOrganizationId: string;
+  telecomPhone: string;
+  telecomEmail: string;
+  telecomUrl: string;
+  latitude: string;
+  longitude: string;
+  altitude: string;
 };
 
 // ─────────────────────────────────────────────
-// Schema: GET
+// GET
 // ─────────────────────────────────────────────
+
+export const LOCATION_SEARCH_MODES = ["id", "identifier", "name", "organization", "partof"] as const;
+export type LocationSearchMode = (typeof LOCATION_SEARCH_MODES)[number];
 
 export const locationGetSchema = Yup.object({
-  locationId: optionalUuid("Location ID"),
-
-  name: Yup.string()
-    .optional()
-    .default(undefined)
-    .max(200)
-    .trim(),
-
-  status: Yup.string()
-    .oneOf(["", ...LOCATION_STATUS_VALUES], "Status tidak valid")
-    .optional()
-    .default(undefined),
+  mode: Yup.string().oneOf(LOCATION_SEARCH_MODES).required(),
+  value: Yup.string()
+    .trim()
+    .when("mode", ([mode], s) => {
+      switch (mode as LocationSearchMode) {
+        case "id":
+          return s.required("Isi ID Location").matches(UUID_REGEX, "ID Location harus UUID (36 karakter)");
+        case "identifier":
+          return s.required("Isi kode lokasi").matches(LOCAL_ID_REGEX, "Hanya huruf, angka, titik, strip, dan garis bawah");
+        case "name":
+          return s.required("Isi nama lokasi").min(2, "Minimal 2 huruf").max(150);
+        case "organization":
+          return s.required("Isi ID Organization").matches(IHS_ID_REGEX, "ID Organization hanya huruf, angka, dan strip");
+        default:
+          return s.required("Isi ID lokasi induk").matches(UUID_REGEX, "ID lokasi induk harus UUID (36 karakter)");
+      }
+    }),
 });
 
-export type LocationGetValues = {
-  locationId?: string;
-  name?: string;
-  status?: "" | LocationStatus;
-};
+export type LocationGetValues = { mode: LocationSearchMode; value: string };

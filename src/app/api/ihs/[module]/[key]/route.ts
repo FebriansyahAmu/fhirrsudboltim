@@ -24,6 +24,7 @@ import {
   type EmptyMode,
 } from "@/app/lib/ihs/composition-section";
 import { subjectRefOf } from "@/app/lib/ihs/registry";
+import { isLocationModule, normalizeLocationPayload } from "@/app/lib/ihs/location-payload";
 import type { DependsRef } from "@/app/lib/ihs/registry";
 import {
   enrichDiagnosticReportPerformer,
@@ -340,21 +341,13 @@ export async function GET(
       enriched.push("performer");
     }
 
-    // Location: kolom staging belum sepenuhnya FHIR. `status` tersimpan tinyint
-    // (trigger set 1=aktif / 3=nonaktif; legacy 0) → petakan ke KODE FHIR
-    // (active/suspended/inactive), kalau tidak Satu Sehat menolak (status bukan
-    // kode). `mode` kerap kosong → default "instance" (lokasi fisik nyata). id
-    // di-write-back ke `location.refId` via handleClinicalPostResult (id-only).
-    if (spec.module === "location") {
-      const payload = result.payload as Record<string, unknown>;
-      const raw = payload.status;
-      const n = typeof raw === "number" ? raw : Number(raw);
-      payload.status = n === 3 ? "inactive" : n === 2 ? "suspended" : "active";
-      enriched.push("status");
-      if (payload.mode == null || payload.mode === "") {
-        payload.mode = "instance";
-        enriched.push("mode");
-      }
+    // Location (ruangan · kamar · tempat tidur): kolom staging belum sepenuhnya
+    // FHIR. `status` tersimpan tinyint (artinya beda per tabel) → KODE FHIR,
+    // `mode` kosong → "instance", tempat tidur → operationalStatus dari hunian.
+    // Lihat lib/ihs/location-payload.ts. id di-write-back id-only by refId
+    // (handleClinicalPostResult).
+    if (isLocationModule(spec.module)) {
+      enriched.push(...normalizeLocationPayload(spec.module, result.payload as Record<string, unknown>));
     }
 
     // Observation LAB (jenis=6): tabel SIMGOS `parameter_hasil_to_loinc` rusak

@@ -30,6 +30,8 @@ interface RunConfirmDialogProps {
   words?: SyncWording;
   /** Mode cari (GET by identifier) — teks menjelaskan pencarian, bukan kiriman. */
   resolve?: SyncResolve;
+  /** Label prasyarat yang dilewati antrean (mis. "Encounter", "Kamar"); kosong = tanpa prasyarat. */
+  dependsOn?: string;
   onConfirm: (mode: RunMode) => void;
   onCancel: () => void;
   onCloseAutoFocus?: (event: Event) => void;
@@ -46,6 +48,7 @@ export function RunConfirmDialog({
   scope,
   words = SEND_WORDING,
   resolve,
+  dependsOn = "Encounter",
   onConfirm,
   onCancel,
   onCloseAutoFocus,
@@ -114,7 +117,11 @@ export function RunConfirmDialog({
                   : `Semua baris belum terkirim di seluruh halaman (${scope}) dikirim berurutan — hingga ${fmt(autoEstimate)} baris.`}
               </p>
               <ul className="list-disc space-y-1 pl-4 text-xs">
-                <li>Baris bercatatan dan yang masih menunggu Encounter dilewati.</li>
+                <li>
+                  {dependsOn
+                    ? `Baris bercatatan dan yang masih menunggu ${dependsOn} dilewati.`
+                    : "Baris bercatatan dilewati."}
+                </li>
                 {!isQueue && (
                   <li>
                     Jeda {SYNC_BATCH.pauseSecs} detik setiap {SYNC_BATCH.size} entri; menunggu otomatis bila
