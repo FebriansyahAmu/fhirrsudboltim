@@ -1557,8 +1557,12 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
   // ke `kemkes-ihs.organization` (via handleClinicalPostResult, id-only by refId).
   // refId = ID unit internal SIMGOS (PK). `send` = flag siap. `sendDate` =
   // timestamp (filter tanggal). `active` tinyint → boolean FHIR (boolCols).
-  // type/partOf sudah dibangun trigger. `flag`/`alias` bukan field FHIR valid →
-  // dikecualikan. Pencarian berdasarkan refId (kode unit).
+  // type/partOf dibangun trigger HANYA bila unit induk (refId tanpa 2 digit
+  // terakhir) sudah ber-id → partOf kosong = "Menunggu Induk". Setelah id
+  // terisi, trigger menandai turunan siap; app lalu set send=0 (organization-
+  // writeback) → trigger membuat baris Location ruangan. `active` & identifier
+  // dilengkapi read-side (organization-payload.ts). `flag`/`alias` bukan field
+  // FHIR valid → dikecualikan. Pencarian berdasarkan refId (kode unit).
   organization: {
     module: "organization",
     resourceType: "Organization",
@@ -1572,16 +1576,15 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     // active tinyint (0/1) → boolean FHIR (Organization.active).
     boolCols: ["active"],
     columns: [
-      { col: "refId", label: "Kode", type: "code" },
-      { col: "name", label: "Nama Unit", type: "text" },
-      {
-        col: "type",
-        label: "Tipe",
-        type: "text",
-        jsonPath: "$[0].coding[0].display",
-      },
+      { col: "name", label: "Nama", type: "text" },
+      // Virtual: jenjang dari panjang kode & nama unit induk (enrichOrganizationRows).
+      { col: "level", label: "Jenjang", type: "text", virtual: true },
+      { col: "parent", label: "Induk", type: "text", virtual: true },
+      // Live dari master.ruangan (staging bisa basi) — ditimpa enrichOrganizationRows.
+      { col: "active", label: "Status", type: "text", valueMap: { "0": "Nonaktif", "1": "Aktif" } },
       { col: "sendDate", label: "Diperbarui", type: "date" },
     ],
+    dependsOn: { refCol: "partOf", refPath: "$.reference", label: "Induk" },
     // `flag`/`alias` (char kosong; FHIR alias = array) bukan field valid dari
     // staging → jangan ikut ke payload.
     payloadExclude: ["flag", "alias"],

@@ -1,728 +1,785 @@
 "use client";
 
-import { useForm, type Resolver } from "react-hook-form";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Controller,
+  useForm,
+  useWatch,
+  type FieldErrors,
+  type FieldPath,
+  type Resolver,
+} from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
-import { useState } from "react";
-
+import { FingerprintIcon, HashIcon, NetworkIcon, TextSearchIcon } from "lucide-react";
 import {
   organizationFormSchema,
   organizationGetSchema,
-  ORG_TYPE_CODES,
-  ORG_TYPE_DISPLAY,
+  type OrgLevel,
+  type OrgSearchMode,
+  type OrgTypeCode,
   type OrganizationFormValues,
   type OrganizationGetValues,
 } from "@/app/lib/schemas/organization.schema";
 import type { OrganizationPayload } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
 import { safeJsonParse, safeJsonStringify } from "@/app/lib/utils/security";
+import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
+import { FormField } from "@/app/components/modules/form/FormField";
+import { FormSection } from "@/app/components/modules/form/FormSection";
+import { ID_INPUT, countErrors, patchError } from "@/app/components/modules/form/form-utils";
+import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
+import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
+import { RefInput } from "@/app/components/modules/form/RefInput";
+import { SubmitBar } from "@/app/components/modules/form/SubmitBar";
+import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/form/types";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { OrganizationDigest, digestOrganization, useOrganizationDigest } from "./OrganizationDigest";
+import {
+  ADMIN_CODE_URL,
+  LEVEL_OPTIONS,
+  ORG_ID,
+  ORG_TYPE_SYSTEM,
+  TYPE_OPTIONS,
+  identifierSystem,
+  levelMeta,
+  levelOfCode,
+  typeMeta,
+} from "./organization-options";
+
+const ENDPOINT = "/Organization";
+const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
+const MONO = "font-mono text-xs md:text-xs";
+/** Kode angka (pos, wilayah): teks + keypad angka — nol di depan tetap utuh. */
+const NUMERIC = { ...ID_INPUT, type: "text", inputMode: "numeric" } as const;
+
+/** Contoh payload — unit seperti bentukan SIMGOS. Ganti referensinya sebelum kirim. */
+const EXAMPLE_ORGANIZATION = JSON.stringify(
+  {
+    resourceType: "Organization",
+    active: true,
+    identifier: [{ use: "official", system: identifierSystem(), value: "10105" }],
+    type: [{ coding: [{ system: ORG_TYPE_SYSTEM, code: "dept", display: "Hospital Department" }] }],
+    name: "OPERASI",
+    partOf: { reference: "Organization/00000000-0000-0000-0000-000000000000" },
+  },
+  null,
+  2,
+);
+
+/** Templat PATCH (JSON Patch, RFC 6902) — perubahan yang umum untuk unit. */
+const PATCH_TEMPLATES = {
+  active: {
+    label: "Nonaktifkan",
+    note: "menonaktifkan unit — replace /active menjadi false (mis. ruangan ditutup di master SIMGOS).",
+    ops: [{ op: "replace", path: "/active", value: false }],
+  },
+  name: {
+    label: "Ganti nama",
+    note: "mengganti nama unit — replace /name.",
+    ops: [{ op: "replace", path: "/name", value: "NAMA UNIT BARU" }],
+  },
+  partOf: {
+    label: "Pindah induk",
+    note: "memindahkan unit ke induk lain — replace /partOf.",
+    ops: [{ op: "replace", path: "/partOf", value: { reference: "Organization/00000000-0000-0000-0000-000000000000" } }],
+  },
+  telecom: {
+    label: "Tambah kontak",
+    note: "menambahkan nomor telepon unit — add /telecom.",
+    ops: [{ op: "add", path: "/telecom", value: [{ system: "phone", value: "0434000000", use: "work" }] }],
+  },
+} as const;
+type PatchTemplate = keyof typeof PATCH_TEMPLATES;
+const PATCH_CHOICES: ChoiceOption<PatchTemplate>[] = (Object.keys(PATCH_TEMPLATES) as PatchTemplate[]).map((k) => ({
+  value: k,
+  label: PATCH_TEMPLATES[k].label,
+}));
+const patchJsonOf = (k: PatchTemplate) => JSON.stringify(PATCH_TEMPLATES[k].ops, null, 2);
+
+const choicesOf = <V extends string>(opts: readonly { value: V; label: string; icon?: ChoiceOption["icon"] }[]) =>
+  opts.map((o) => ({ value: o.value, label: o.label, ...(o.icon ? { icon: o.icon } : {}) })) as ChoiceOption<V>[];
+
+const LEVEL_CHOICES = choicesOf<OrgLevel>(LEVEL_OPTIONS);
+const TYPE_CHOICES = choicesOf<OrgTypeCode>(TYPE_OPTIONS);
 
 // ─────────────────────────────────────────────
-// Props
+// GET
 // ─────────────────────────────────────────────
 
-interface OrganizationFormProps {
-  method: HttpMethod;
-  loading: boolean;
-  onSubmit: (params: {
-    payload?: OrganizationPayload;
-    resourceId?: string;
-    queryParams?: Record<string, string | undefined>;
-  }) => void;
-}
-
-// ─────────────────────────────────────────────
-// Shared UI primitives
-// ─────────────────────────────────────────────
-
-interface FieldProps {
-  label: string;
-  required?: boolean;
-  hint?: string;
-  error?: string;
-  children: React.ReactNode;
-}
-
-function Field({ label, required, hint, error, children }: FieldProps) {
-  return (
-    <div className="space-y-1.5">
-      <label className="flex items-baseline gap-1.5 text-[12px] font-semibold text-slate-600">
-        {label}
-        {required && (
-          <span className="text-red-400 font-bold" aria-hidden="true">
-            *
-          </span>
-        )}
-        {hint && (
-          <span className="text-slate-400 font-normal text-[11px]">
-            — {hint}
-          </span>
-        )}
-      </label>
-      {children}
-      {error && (
-        <p className="flex items-center gap-1 text-[11px] text-red-600" role="alert">
-          <ErrorIcon />
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <div className="h-px flex-1 bg-slate-100" />
-        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest whitespace-nowrap">
-          {title}
-        </span>
-        <div className="h-px flex-1 bg-slate-100" />
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function ErrorIcon() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 11 11" fill="none" className="shrink-0">
-      <circle cx="5.5" cy="5.5" r="4.5" stroke="currentColor" strokeWidth="1.2" />
-      <path d="M5.5 3.5V5.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-      <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-    </svg>
-  );
-}
-
-function RefPrefix({ label }: { label: string }) {
-  return (
-    <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-[11px] text-slate-400 font-mono whitespace-nowrap">
-      {label}
-    </span>
-  );
-}
-
-// ─────────────────────────────────────────────
-// Input class helpers
-// ─────────────────────────────────────────────
-
-const inputBase =
-  "w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-400/40 focus:border-teal-400 transition-all duration-150";
-
-const inputErr =
-  "w-full bg-white border border-red-300 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-red-300/40 focus:border-red-400 transition-all duration-150";
-
-function ic(hasError: boolean) {
-  return hasError ? inputErr : inputBase;
-}
-
-// ─────────────────────────────────────────────
-// Submit button
-// ─────────────────────────────────────────────
-
-const SUBMIT_COLOR: Partial<Record<HttpMethod, string>> = {
-  GET: "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-200",
-  POST: "bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-200",
-  PUT: "bg-amber-600 hover:bg-amber-700 text-white shadow-sm shadow-amber-200",
-  PATCH: "bg-violet-600 hover:bg-violet-700 text-white shadow-sm shadow-violet-200",
-};
-
-function SubmitButton({ method, loading }: { method: HttpMethod; loading: boolean }) {
-  const colorCls = loading
-    ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-    : (SUBMIT_COLOR[method] ?? "bg-slate-600 hover:bg-slate-700 text-white");
-
-  return (
-    <button
-      type="submit"
-      disabled={loading}
-      className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${colorCls}`}
-    >
-      {loading ? (
-        <>
-          <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          Mengirim...
-        </>
-      ) : (
-        <>
-          <span className="font-mono font-bold text-xs">{method}</span>
-          <span>/Organization</span>
-        </>
-      )}
-    </button>
-  );
-}
-
-// ─────────────────────────────────────────────
-// GET form
-// ─────────────────────────────────────────────
+const SEARCH_MODES: readonly (ChoiceOption<OrgSearchMode> & { hint: string; field: string; placeholder: string })[] = [
+  {
+    value: "identifier",
+    label: "Kode unit",
+    icon: FingerprintIcon,
+    hint: "identifier fasilitas — SIMGOS: kode unit (master ruangan), mis. 10105.",
+    field: "Kode unit",
+    placeholder: "mis. 10105",
+  },
+  { value: "id", label: "ID", icon: HashIcon, hint: "Ambil satu unit berdasarkan ID Satu Sehat.", field: "ID Organization", placeholder: "UUID Organization" },
+  { value: "name", label: "Nama", icon: TextSearchIcon, hint: "Nama unit (awal kata cukup).", field: "Nama unit", placeholder: "mis. INSTALASI FARMASI" },
+  {
+    value: "partof",
+    label: "Induk",
+    icon: NetworkIcon,
+    hint: "Semua unit langsung di bawah satu Organization induk.",
+    field: "ID Organization induk",
+    placeholder: ORG_ID ? `mis. ${ORG_ID}` : "UUID Organization induk",
+  },
+];
 
 function GetForm({
-  loading,
   onSubmit,
+  loading,
 }: {
+  onSubmit: (params: { queryParams?: Record<string, string | undefined>; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: {
-    resourceId?: string;
-    queryParams: Record<string, string | undefined>;
-  }) => void;
 }) {
   const {
     register,
+    control,
     handleSubmit,
+    clearErrors,
     formState: { errors },
   } = useForm<OrganizationGetValues>({
-    resolver: yupResolver(
-      organizationGetSchema,
-    ) as unknown as Resolver<OrganizationGetValues>,
+    resolver: yupResolver(organizationGetSchema) as unknown as Resolver<OrganizationGetValues>,
+    defaultValues: { mode: "identifier", value: "" },
   });
+  const mode = (useWatch({ control, name: "mode" }) ?? "identifier") as OrgSearchMode;
+  const meta = SEARCH_MODES.find((m) => m.value === mode) ?? SEARCH_MODES[0];
+  const mono = mode !== "name";
 
-  const onValid = (data: OrganizationGetValues) => {
-    onSubmit({
-      resourceId: data.organizationId || undefined,
-      queryParams: {
-        name: data.name || undefined,
-        partof: data.partOf ? `Organization/${data.partOf}` : undefined,
-      },
-    });
+  const onValid = (d: OrganizationGetValues) => {
+    const v = d.value.trim();
+    if (d.mode === "id") return onSubmit({ resourceId: v });
+    if (d.mode === "identifier") return onSubmit({ queryParams: { identifier: `${identifierSystem()}|${v}` } });
+    onSubmit({ queryParams: { [d.mode]: v } });
   };
 
   return (
-    <form onSubmit={handleSubmit(onValid)} noValidate className="space-y-4">
-      <Section title="Identifikasi Langsung">
-        <Field
-          label="Organization ID"
-          hint="Kosongkan untuk pencarian"
-          error={errors.organizationId?.message}
-        >
-          <input
-            {...register("organizationId")}
-            type="text"
-            placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-            className={`${ic(!!errors.organizationId)} font-mono`}
-            autoComplete="off"
+    <search aria-label="Cari Organization" className="block">
+      <form onSubmit={handleSubmit(onValid)} noValidate className="@container/form space-y-5">
+        <FormSection title="Parameter pencarian" description="Pilih cara mencari — isian menyesuaikan.">
+          <Controller
+            control={control}
+            name="mode"
+            render={({ field }) => (
+              <FormField label="Cari dengan" hint={meta.hint}>
+                {(a) => (
+                  <ChoiceField
+                    {...a}
+                    ref={field.ref}
+                    variant="pills"
+                    options={SEARCH_MODES}
+                    value={field.value}
+                    onChange={(v) => {
+                      field.onChange(v);
+                      clearErrors();
+                    }}
+                    onBlur={field.onBlur}
+                  />
+                )}
+              </FormField>
+            )}
           />
-        </Field>
-      </Section>
-
-      <Section title="Filter Pencarian">
-        <Field
-          label="Nama Organisasi"
-          hint="Pencarian sebagian nama"
-          error={errors.name?.message}
-        >
-          <input
-            {...register("name")}
-            type="text"
-            placeholder="Poli Radiologi"
-            className={ic(!!errors.name)}
-            autoComplete="off"
-          />
-        </Field>
-
-        <Field
-          label="Part Of (Induk)"
-          hint="UUID organisasi induk"
-          error={errors.partOf?.message}
-        >
-          <div className="flex">
-            <RefPrefix label="Organization/" />
-            <input
-              {...register("partOf")}
-              type="text"
-              placeholder="UUID organisasi induk"
-              className={`${ic(!!errors.partOf)} rounded-l-none border-l-0 font-mono`}
-              autoComplete="off"
-            />
-          </div>
-        </Field>
-      </Section>
-
-      <SubmitButton method="GET" loading={loading} />
-    </form>
+          <FormField label={meta.field} required error={errors.value?.message}>
+            {(a) =>
+              mode === "partof" ? (
+                <RefInput {...a} prefix="Organization/" {...register("value")} placeholder={meta.placeholder} />
+              ) : (
+                <Input
+                  {...a}
+                  {...(mono ? ID_INPUT : { autoComplete: "off" })}
+                  {...register("value")}
+                  placeholder={meta.placeholder}
+                  className={mono ? MONO : undefined}
+                />
+              )
+            }
+          </FormField>
+        </FormSection>
+        <SubmitBar method="GET" endpoint={ENDPOINT} loading={loading} />
+      </form>
+    </search>
   );
 }
 
 // ─────────────────────────────────────────────
-// Mutation form — POST / PUT / PATCH
+// POST / PUT / PATCH
 // ─────────────────────────────────────────────
+
+const baseDefaults = (): OrganizationFormValues => ({
+  organizationId: "",
+  level: "instalasi",
+  name: "",
+  identifierValue: "",
+  active: true,
+  typeCode: "dept",
+  partOfId: "",
+  partOfDisplay: "",
+  telecomPhone: "",
+  telecomEmail: "",
+  telecomUrl: "",
+  addressLine: "",
+  city: "",
+  postalCode: "",
+  province: "",
+  cityCode: "",
+  district: "",
+  village: "",
+});
+
+type Values = Partial<OrganizationFormValues>;
+
+/** Rakit payload dari isian. Toleran terhadap isian belum lengkap (dipakai ringkasan langsung). */
+function buildPayload(data: Values, method: HttpMethod): OrganizationPayload {
+  const t = (v: string | undefined) => (v ?? "").trim();
+  const id = t(data.organizationId);
+  const type = typeMeta(data.typeCode);
+  const partOf = t(data.partOfId);
+  const telecom = [
+    t(data.telecomPhone) ? { system: "phone" as const, value: t(data.telecomPhone), use: "work" as const } : null,
+    t(data.telecomEmail) ? { system: "email" as const, value: t(data.telecomEmail), use: "work" as const } : null,
+    t(data.telecomUrl) ? { system: "url" as const, value: t(data.telecomUrl), use: "work" as const } : null,
+  ].filter((x) => x !== null);
+  const admin = (
+    [
+      ["province", t(data.province)],
+      ["city", t(data.cityCode)],
+      ["district", t(data.district)],
+      ["village", t(data.village)],
+    ] as const
+  )
+    .filter(([, v]) => v)
+    .map(([url, valueCode]) => ({ url, valueCode }));
+  const hasAddress = Boolean(t(data.addressLine) || t(data.city) || t(data.postalCode) || admin.length);
+
+  return {
+    resourceType: "Organization",
+    // PUT: id di body wajib sama dengan id di URL.
+    ...(method === "PUT" && id ? { id } : {}),
+    active: data.active ?? true,
+    identifier: [{ use: "official", system: identifierSystem(), value: t(data.identifierValue) }],
+    type: [{ coding: type ? [{ system: ORG_TYPE_SYSTEM, code: type.value, display: type.display }] : [] }],
+    name: t(data.name),
+    ...(telecom.length ? { telecom } : {}),
+    ...(hasAddress
+      ? {
+          address: [
+            {
+              use: "work" as const,
+              type: "both" as const,
+              // Isian kosong tidak dikirim (Satu Sehat menolak string kosong).
+              ...(t(data.addressLine) ? { line: [t(data.addressLine)] } : {}),
+              ...(t(data.city) ? { city: t(data.city) } : {}),
+              ...(t(data.postalCode) ? { postalCode: t(data.postalCode) } : {}),
+              country: "ID",
+              ...(admin.length ? { extension: [{ url: ADMIN_CODE_URL, extension: admin }] } : {}),
+            },
+          ],
+        }
+      : {}),
+    ...(partOf
+      ? { partOf: { reference: `Organization/${partOf}`, ...(t(data.partOfDisplay) ? { display: t(data.partOfDisplay) } : {}) } }
+      : {}),
+  } as OrganizationPayload;
+}
+
+/** Urutan fokus galat = urutan tampil di form. */
+const FOCUS_ORDER: FieldPath<OrganizationFormValues>[] = [
+  "organizationId",
+  "level",
+  "name",
+  "identifierValue",
+  "active",
+  "typeCode",
+  "partOfId",
+  "partOfDisplay",
+  "telecomPhone",
+  "telecomEmail",
+  "telecomUrl",
+  "addressLine",
+  "city",
+  "postalCode",
+  "province",
+  "cityCode",
+  "district",
+  "village",
+];
 
 function MutationForm({
   method,
-  loading,
   onSubmit,
+  loading,
+  autofillRaw,
 }: {
   method: HttpMethod;
+  onSubmit: (params: { payload: OrganizationPayload | unknown[]; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: { payload: OrganizationPayload; resourceId?: string }) => void;
+  autofillRaw?: AutofillRaw;
 }) {
-  const [mode, setMode] = useState<"form" | "raw">("form");
-  const [rawJson, setRawJson] = useState("");
+  const isPatch = method === "PATCH";
+  const needsId = method === "PUT" || isPatch;
+  const activeId = useId();
+
+  const [mode, setMode] = useState<PayloadMode>("form");
+  const [rawJson, setRawJson] = useState(EXAMPLE_ORGANIZATION);
+  const [patchTemplate, setPatchTemplate] = useState<PatchTemplate>("active");
+  const [patchJson, setPatchJson] = useState(() => patchJsonOf("active"));
+  const [rawId, setRawId] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
+  const [rawIdError, setRawIdError] = useState<string | null>(null);
+  const rawRef = useRef<HTMLTextAreaElement>(null);
+  const rawIdRef = useRef<HTMLInputElement>(null);
 
-  const needsId = method === "PUT" || method === "PATCH";
+  const rawDigest = useOrganizationDigest(mode === "raw" && !isPatch ? rawJson : "");
 
-  const orgId =
-    typeof window !== "undefined"
-      ? process.env.NEXT_PUBLIC_SATU_SEHAT_ORG_ID ?? "ORG_ID_NOT_SET"
-      : "ORG_ID_NOT_SET";
+  // Autofill dari panel SIMGOS → pindah ke JSON mentah & isi payload.
+  useEffect(() => {
+    if (!autofillRaw?.json) return;
+    const parsed = safeJsonParse(autofillRaw.json);
+    setMode("raw");
+    setRawJson(autofillRaw.json);
+    setRawError(null);
+    setRawIdError(null);
+    const id = parsed && typeof parsed === "object" ? (parsed as { id?: unknown }).id : null;
+    setRawId(typeof id === "string" ? id : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya saat nonce berganti
+  }, [autofillRaw?.nonce]);
 
+  const form = useForm<OrganizationFormValues>({
+    resolver: yupResolver(organizationFormSchema) as unknown as Resolver<OrganizationFormValues>,
+    defaultValues: baseDefaults(),
+    shouldFocusError: false,
+  });
   const {
     register,
+    control,
     handleSubmit,
-    watch,
     getValues,
-    formState: { errors },
-  } = useForm<OrganizationFormValues>({
-    resolver: yupResolver(
-      organizationFormSchema,
-    ) as unknown as Resolver<OrganizationFormValues>,
-    defaultValues: {
-      organizationId: "",
-      active: true,
-      name: "",
-      identifierValue: "",
-      typeCode: "dept",
-      phone: "",
-      email: "",
-      websiteUrl: "",
-      addressLine: "",
-      city: "",
-      postalCode: "",
-      country: "ID",
-      province: "",
-      cityCode: "",
-      district: "",
-      village: "",
-      partOf: undefined,
-    },
-  });
+    setValue,
+    setError,
+    setFocus,
+    trigger,
+    formState: { errors, submitCount },
+  } = form;
 
-  const activeValue = watch("active");
+  const watched = useWatch({ control }) as Values;
+  const formDigest = useMemo(
+    () => (mode === "form" ? digestOrganization(buildPayload(watched, method) as unknown as Record<string, unknown>) : null),
+    [mode, watched, method],
+  );
 
-  const buildPayload = (data: OrganizationFormValues): OrganizationPayload => {
-    const typeCode = data.typeCode as keyof typeof ORG_TYPE_DISPLAY;
+  const revalidate = (...names: FieldPath<OrganizationFormValues>[]) => {
+    if (submitCount > 0) void trigger(names);
+  };
 
-    const telecom: OrganizationPayload["telecom"] = [];
-    if (data.phone) telecom.push({ system: "phone", value: data.phone, use: "work" });
-    if (data.email) telecom.push({ system: "email", value: data.email, use: "work" });
-    if (data.websiteUrl) telecom.push({ system: "url", value: data.websiteUrl, use: "work" });
+  const level = watched.level;
+  const levelInfo = levelMeta(level);
+  const codeLevel = levelOfCode(watched.identifierValue?.trim());
+  const isRoot = level === "rs";
 
-    const hasAddress =
-      data.addressLine || data.city || data.postalCode;
-
-    const adminCodeItems: { url: string; valueCode: string }[] = [];
-    if (data.province) adminCodeItems.push({ url: "province", valueCode: data.province });
-    if (data.cityCode) adminCodeItems.push({ url: "city", valueCode: data.cityCode });
-    if (data.district) adminCodeItems.push({ url: "district", valueCode: data.district });
-    if (data.village) adminCodeItems.push({ url: "village", valueCode: data.village });
-
-    const address: OrganizationPayload["address"] = hasAddress
-      ? [
-          {
-            use: "work",
-            type: "both",
-            line: data.addressLine ? [data.addressLine] : [],
-            city: data.city ?? "",
-            postalCode: data.postalCode ?? "",
-            country: data.country ?? "ID",
-            extension:
-              adminCodeItems.length > 0
-                ? [
-                    {
-                      url: "https://fhir.kemkes.go.id/r4/StructureDefinition/administrativeCode",
-                      extension: adminCodeItems,
-                    },
-                  ]
-                : [],
-          },
-        ]
-      : undefined;
-
-    return {
-      resourceType: "Organization",
-      active: data.active,
-      identifier: [
-        {
-          use: "official",
-          system: `http://sys-ids.kemkes.go.id/organization/${orgId}`,
-          value: data.identifierValue,
-        },
-      ],
-      type: [
-        {
-          coding: [
-            {
-              system: "http://terminology.hl7.org/CodeSystem/organization-type",
-              code: typeCode,
-              display: ORG_TYPE_DISPLAY[typeCode],
-            },
-          ],
-        },
-      ],
-      name: data.name,
-      ...(telecom.length > 0 ? { telecom } : {}),
-      ...(address ? { address } : {}),
-      ...(data.partOf ? { partOf: { reference: `Organization/${data.partOf}` } } : {}),
-    };
+  // Ganti jenjang → tipe mengikuti SIMGOS (rumah sakit = Faskes, lainnya = Departemen).
+  const applyLevel = (next: OrgLevel) => {
+    const opts = { shouldDirty: true } as const;
+    setValue("level", next, opts);
+    setValue("typeCode", next === "rs" ? "prov" : "dept", opts);
+    revalidate("level", "typeCode", "partOfId");
   };
 
   const onValidForm = (data: OrganizationFormValues) => {
-    onSubmit({
-      payload: buildPayload(data),
-      resourceId: needsId ? data.organizationId || undefined : undefined,
-    });
+    if (method === "PUT" && !data.organizationId.trim()) {
+      setError("organizationId", { message: "ID Organization wajib untuk PUT" });
+      setFocus("organizationId");
+      return;
+    }
+    onSubmit({ payload: buildPayload(data, method), resourceId: method === "PUT" ? data.organizationId.trim() : undefined });
   };
 
-  const handleRawSubmit = (e: React.SyntheticEvent) => {
-    e.preventDefault();
-    const parsed = safeJsonParse(rawJson);
-    if (!parsed) {
-      setRawError("JSON tidak valid. Periksa format payload Anda.");
+  // Fokus ke galat pertama sesuai urutan tampil (PUT tanpa ID ikut dilaporkan).
+  const onInvalidForm = (errs: FieldErrors<OrganizationFormValues>) => {
+    if (method === "PUT" && !getValues("organizationId").trim()) {
+      setError("organizationId", { message: "ID Organization wajib untuk PUT" });
+      window.setTimeout(() => setFocus("organizationId"), 0);
+      return;
+    }
+    const first = FOCUS_ORDER.find((n) => errs[n as keyof OrganizationFormValues]);
+    if (first) setFocus(first);
+  };
+
+  const handleRawSubmit = () => {
+    const text = isPatch ? patchJson : rawJson;
+    const parsed = safeJsonParse(text);
+    let error: string | null = null;
+    if (parsed === null || typeof parsed !== "object") {
+      error = "JSON tidak valid. Periksa tanda kutip, koma, dan kurung.";
+    } else if (isPatch) {
+      error = patchError(parsed);
+    } else if (Array.isArray(parsed) || (parsed as { resourceType?: unknown }).resourceType !== "Organization") {
+      error = 'Payload harus berupa objek dengan "resourceType": "Organization". Untuk JSON Patch, pilih metode PATCH.';
+    }
+    if (error) {
+      setRawError(error);
+      rawRef.current?.focus();
       return;
     }
     setRawError(null);
-    onSubmit({ payload: parsed as OrganizationPayload });
+    // PUT/PATCH butuh ID di URL: dari isian, atau (PUT) dari `id` di payload.
+    const fromBody = !isPatch && typeof (parsed as { id?: unknown }).id === "string" ? (parsed as { id: string }).id : "";
+    const id = rawId.trim() || fromBody;
+    if (needsId && !id) {
+      setRawIdError(`ID Organization wajib untuk ${method}`);
+      rawIdRef.current?.focus();
+      return;
+    }
+    setRawIdError(null);
+    onSubmit({ payload: parsed as OrganizationPayload | unknown[], resourceId: needsId ? id : undefined });
   };
 
   const syncRaw = () => {
-    const values = getValues();
-    setRawJson(safeJsonStringify(buildPayload(values)));
+    setRawJson(safeJsonStringify(buildPayload(getValues(), method)));
+    setRawError(null);
   };
 
-  return (
-    <div className="space-y-4">
-      {/* Mode toggle */}
-      <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1 w-fit">
-        {(["form", "raw"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setMode(m)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              mode === m
-                ? "bg-white text-slate-800 shadow-sm"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            {m === "form" ? "🧩 Form" : "{ } Raw JSON"}
-          </button>
-        ))}
-      </div>
+  const errorCount = countErrors(errors as FieldErrors);
+  const endpoint = needsId ? `${ENDPOINT}/{id}` : ENDPOINT;
 
-      {/* ── Form mode ── */}
-      {mode === "form" && (
-        <form onSubmit={handleSubmit(onValidForm)} noValidate className="space-y-4">
-          {needsId && (
-            <Section title="Target Resource">
-              <Field
-                label="Organization ID"
-                required
-                hint="UUID resource yang akan diperbarui"
-                error={errors.organizationId?.message}
-              >
-                <input
-                  {...register("organizationId")}
-                  type="text"
-                  placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                  className={`${ic(!!errors.organizationId)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-            </Section>
-          )}
-
-          <Section title="Identitas">
-            <Field label="Status Aktif">
-              <label className="flex items-center gap-2 cursor-pointer w-fit">
-                <input
-                  {...register("active")}
-                  type="checkbox"
-                  className="w-4 h-4 rounded accent-teal-600"
-                />
-                <span className="text-sm text-slate-700">
-                  {activeValue ? "Aktif" : "Tidak aktif"}
-                </span>
-              </label>
-            </Field>
-
-            <Field
-              label="Nama Organisasi"
-              required
-              error={errors.name?.message}
-            >
-              <input
-                {...register("name")}
-                type="text"
-                placeholder="Pos Imunisasi"
-                className={ic(!!errors.name)}
-                autoComplete="off"
-              />
-            </Field>
-          </Section>
-
-          <Section title="Identifier">
-            <Field
-              label="Identifier Value"
-              required
-              hint="Nama/kode lokal fasilitas"
-              error={errors.identifierValue?.message}
-            >
-              <input
-                {...register("identifierValue")}
-                type="text"
-                placeholder="Pos Imunisasi LUBUK BATANG"
-                className={ic(!!errors.identifierValue)}
-                autoComplete="off"
-              />
-            </Field>
-            <p className="text-[11px] text-slate-400 font-mono break-all">
-              system: http://sys-ids.kemkes.go.id/organization/{orgId}
-            </p>
-          </Section>
-
-          <Section title="Tipe Organisasi">
-            <Field
-              label="Tipe"
-              required
-              error={errors.typeCode?.message}
-            >
-              <select {...register("typeCode")} className={ic(!!errors.typeCode)}>
-                {ORG_TYPE_CODES.map((code) => (
-                  <option key={code} value={code}>
-                    {code} — {ORG_TYPE_DISPLAY[code]}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          </Section>
-
-          <Section title="Kontak">
-            <Field label="Telepon" hint="Opsional" error={errors.phone?.message}>
-              <input
-                {...register("phone")}
-                type="tel"
-                placeholder="+6221-783042654"
-                className={ic(!!errors.phone)}
-                autoComplete="off"
-              />
-            </Field>
-
-            <Field label="Email" hint="Opsional" error={errors.email?.message}>
-              <input
-                {...register("email")}
-                type="email"
-                placeholder="organisasi@example.com"
-                className={ic(!!errors.email)}
-                autoComplete="off"
-              />
-            </Field>
-
-            <Field label="Website" hint="Opsional" error={errors.websiteUrl?.message}>
-              <input
-                {...register("websiteUrl")}
-                type="text"
-                placeholder="www.example.com"
-                className={ic(!!errors.websiteUrl)}
-                autoComplete="off"
-              />
-            </Field>
-          </Section>
-
-          <Section title="Alamat">
-            <Field label="Jalan / Alamat" hint="Opsional" error={errors.addressLine?.message}>
-              <input
-                {...register("addressLine")}
-                type="text"
-                placeholder="Jalan Jati Asih No. 1"
-                className={ic(!!errors.addressLine)}
-                autoComplete="off"
-              />
-            </Field>
-
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Kota" hint="Opsional" error={errors.city?.message}>
-                <input
-                  {...register("city")}
-                  type="text"
-                  placeholder="Jakarta"
-                  className={ic(!!errors.city)}
-                  autoComplete="off"
-                />
-              </Field>
-
-              <Field label="Kode Pos" hint="Opsional" error={errors.postalCode?.message}>
-                <input
-                  {...register("postalCode")}
-                  type="text"
-                  placeholder="55292"
-                  inputMode="numeric"
-                  maxLength={10}
-                  className={ic(!!errors.postalCode)}
-                  autoComplete="off"
-                />
-              </Field>
-            </div>
-
-            <Field label="Negara" error={errors.country?.message}>
-              <input
-                {...register("country")}
-                type="text"
-                placeholder="ID"
-                maxLength={3}
-                className={ic(!!errors.country)}
-                autoComplete="off"
-              />
-            </Field>
-          </Section>
-
-          <Section title="Kode Wilayah (Kemendagri)">
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Kode Provinsi" hint="2 digit" error={errors.province?.message}>
-                <input
-                  {...register("province")}
-                  type="text"
-                  placeholder="31"
-                  inputMode="numeric"
-                  maxLength={2}
-                  className={ic(!!errors.province)}
-                  autoComplete="off"
-                />
-              </Field>
-
-              <Field label="Kode Kota" hint="4 digit" error={errors.cityCode?.message}>
-                <input
-                  {...register("cityCode")}
-                  type="text"
-                  placeholder="3171"
-                  inputMode="numeric"
-                  maxLength={4}
-                  className={ic(!!errors.cityCode)}
-                  autoComplete="off"
-                />
-              </Field>
-
-              <Field label="Kode Kecamatan" hint="6 digit" error={errors.district?.message}>
-                <input
-                  {...register("district")}
-                  type="text"
-                  placeholder="317101"
-                  inputMode="numeric"
-                  maxLength={6}
-                  className={ic(!!errors.district)}
-                  autoComplete="off"
-                />
-              </Field>
-
-              <Field label="Kode Kelurahan" hint="8 digit" error={errors.village?.message}>
-                <input
-                  {...register("village")}
-                  type="text"
-                  placeholder="31710101"
-                  inputMode="numeric"
-                  maxLength={8}
-                  className={ic(!!errors.village)}
-                  autoComplete="off"
-                />
-              </Field>
-            </div>
-          </Section>
-
-          <Section title="Relasi">
-            <Field
-              label="Part Of (Induk)"
-              hint="Opsional — UUID organisasi induk"
-              error={errors.partOf?.message}
-            >
-              <div className="flex">
-                <RefPrefix label="Organization/" />
-                <input
-                  {...register("partOf")}
-                  type="text"
-                  placeholder="UUID organisasi induk"
-                  className={`${ic(!!errors.partOf)} rounded-l-none border-l-0 font-mono`}
-                  autoComplete="off"
-                />
-              </div>
-            </Field>
-          </Section>
-
-          <SubmitButton method={method} loading={loading} />
-        </form>
+  const idField = (
+    <FormField
+      label="ID Organization"
+      required
+      hint={isPatch ? UUID_HINT : "Diambil dari “id” di payload bila dikosongkan"}
+      error={rawIdError ?? undefined}
+    >
+      {(a) => (
+        <Input
+          {...a}
+          {...ID_INPUT}
+          ref={rawIdRef}
+          value={rawId}
+          onChange={(e) => {
+            setRawId(e.target.value);
+            setRawIdError(null);
+          }}
+          placeholder="UUID Organization"
+          className={MONO}
+        />
       )}
-
-      {/* ── Raw JSON mode ── */}
-      {mode === "raw" && (
-        <form onSubmit={handleRawSubmit} className="space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] text-slate-400">
-              Edit payload JSON secara langsung
-            </span>
-            <button
-              type="button"
-              onClick={syncRaw}
-              className="text-[11px] font-semibold text-teal-600 hover:text-teal-700 transition-colors"
-            >
-              ↓ Sync dari form
-            </button>
-          </div>
-
-          <textarea
-            value={rawJson}
-            onChange={(e) => {
-              setRawJson(e.target.value);
-              setRawError(null);
-            }}
-            rows={18}
-            spellCheck={false}
-            placeholder={`{\n  "resourceType": "Organization",\n  "active": true,\n  ...\n}`}
-            className="w-full bg-slate-950 text-emerald-300 font-mono text-[12px] rounded-xl p-4 focus:outline-none focus:ring-2 focus:ring-teal-400/40 resize-none leading-relaxed"
-          />
-
-          {rawError && (
-            <p className="flex items-center gap-1 text-[11px] text-red-600" role="alert">
-              <ErrorIcon />
-              {rawError}
-            </p>
-          )}
-
-          <SubmitButton method={method} loading={loading} />
-        </form>
-      )}
-    </div>
+    </FormField>
   );
-}
 
-// ─────────────────────────────────────────────
-// Root export
-// ─────────────────────────────────────────────
-
-export default function OrganizationForm({
-  method,
-  loading,
-  onSubmit,
-}: OrganizationFormProps) {
-  if (method === "GET") {
+  // PATCH: hanya JSON Patch — form tidak berlaku.
+  if (isPatch) {
     return (
-      <GetForm
-        loading={loading}
-        onSubmit={(params) =>
-          onSubmit({ resourceId: params.resourceId, queryParams: params.queryParams })
-        }
-      />
+      <form
+        noValidate
+        className="@container/form space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleRawSubmit();
+        }}
+      >
+        <p className="text-xs text-pretty text-muted-foreground">
+          PATCH Satu Sehat memakai <span className="font-medium text-foreground">JSON Patch</span> (RFC 6902): array
+          operasi yang hanya mengubah bagian tertentu. Templat terpilih {PATCH_TEMPLATES[patchTemplate].note}
+        </p>
+        {idField}
+        <FormField label="Templat" hint="Mengganti isi JSON Patch di bawah">
+          {(a) => (
+            <ChoiceField
+              {...a}
+              variant="pills"
+              options={PATCH_CHOICES}
+              value={patchTemplate}
+              onChange={(k) => {
+                setPatchTemplate(k);
+                setPatchJson(patchJsonOf(k));
+                setRawError(null);
+              }}
+            />
+          )}
+        </FormField>
+        <RawJsonEditor
+          ref={rawRef}
+          label="JSON Patch"
+          value={patchJson}
+          onChange={(v) => {
+            setPatchJson(v);
+            setRawError(null);
+          }}
+          error={rawError}
+          placeholder='[{ "op": "replace", "path": "/active", "value": false }]'
+          hint="Operasi: add, remove, replace, move, copy, test. Path diawali “/”, mis. /active, /name, /partOf."
+        />
+        <SubmitBar method={method} endpoint={endpoint} loading={loading} />
+      </form>
     );
   }
 
   return (
+    <div className="space-y-4">
+      <PayloadModeToggle value={mode} onChange={setMode} />
+
+      {mode === "form" ? (
+        <form onSubmit={handleSubmit(onValidForm, onInvalidForm)} noValidate className="@container/form space-y-5">
+          {method === "PUT" && (
+            <FormSection title="Identifikasi">
+              <FormField label="ID Organization" required hint={UUID_HINT} error={errors.organizationId?.message}>
+                {(a) => <Input {...a} {...ID_INPUT} {...register("organizationId")} placeholder="UUID Organization" className={MONO} />}
+              </FormField>
+            </FormSection>
+          )}
+
+          <FormSection
+            title="Unit"
+            description="SIMGOS: setiap ruangan di master menjadi satu Organization; induknya = kode tanpa 2 digit terakhir."
+          >
+            <Controller
+              control={control}
+              name="level"
+              render={({ field }) => (
+                <FormField label="Jenjang" required hint={levelInfo?.hint} error={errors.level?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      variant="pills"
+                      options={LEVEL_CHOICES}
+                      value={field.value}
+                      onChange={applyLevel}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
+              )}
+            />
+            <div className="grid gap-3 @md/form:grid-cols-[minmax(0,1fr)_minmax(0,14rem)]">
+              <FormField label="Nama unit" required hint="name — SIMGOS: deskripsi master ruangan" error={errors.name?.message}>
+                {(a) => <Input {...a} {...register("name")} autoComplete="organization" placeholder="mis. INSTALASI FARMASI" />}
+              </FormField>
+              <FormField
+                label="Kode unit"
+                required
+                hint={
+                  codeLevel && levelInfo && codeLevel.value !== levelInfo.value
+                    ? `${watched.identifierValue?.trim().length} digit = jenjang ${codeLevel.label}`
+                    : "identifier · organization/{org}"
+                }
+                error={errors.identifierValue?.message}
+              >
+                {(a) => (
+                  <RefInput
+                    {...a}
+                    prefix="organization/…/"
+                    {...register("identifierValue")}
+                    placeholder={levelInfo?.example ?? "10105"}
+                  />
+                )}
+              </FormField>
+            </div>
+          </FormSection>
+
+          <FormSection
+            title="Status & tipe"
+            description="SIMGOS: aktif mengikuti status master ruangan; semua unit bertipe Departemen (dept)."
+          >
+            <Controller
+              control={control}
+              name="active"
+              render={({ field }) => (
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id={activeId}
+                    ref={field.ref}
+                    size="sm"
+                    checked={field.value}
+                    onBlur={field.onBlur}
+                    onCheckedChange={field.onChange}
+                  />
+                  <Label htmlFor={activeId} className="text-xs font-normal">
+                    {field.value ? "Aktif — unit dipakai untuk layanan" : "Nonaktif — unit sudah ditutup"}
+                  </Label>
+                </div>
+              )}
+            />
+            <Controller
+              control={control}
+              name="typeCode"
+              render={({ field }) => (
+                <FormField
+                  label="Tipe organisasi"
+                  required
+                  hint={typeMeta(field.value) ? `${typeMeta(field.value)?.display} — ${typeMeta(field.value)?.hint}` : undefined}
+                  error={errors.typeCode?.message}
+                >
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      variant="pills"
+                      options={TYPE_CHOICES}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
+              )}
+            />
+          </FormSection>
+
+          <FormSection
+            title="Induk"
+            description={
+              isRoot
+                ? "Rumah sakit tidak berinduk."
+                : `Unit induk harus sudah terkirim — ${levelInfo ? `${levelInfo.label.toLowerCase()} menginduk ke jenjang di atasnya` : "jenjang di atasnya"}${ORG_ID ? `; unit level teratas menginduk ke rumah sakit (${ORG_ID})` : ""}.`
+            }
+          >
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField
+                label="Organization induk"
+                required={!isRoot}
+                hint="partOf"
+                error={errors.partOfId?.message}
+              >
+                {(a) => (
+                  <RefInput
+                    {...a}
+                    prefix="Organization/"
+                    {...register("partOfId", { onChange: () => revalidate("partOfId") })}
+                    placeholder="UUID Organization induk"
+                  />
+                )}
+              </FormField>
+              <FormField label="Nama induk" hint="Opsional — partOf.display" error={errors.partOfDisplay?.message}>
+                {(a) => <Input {...a} {...register("partOfDisplay")} autoComplete="off" placeholder="mis. KASIE YANMED" />}
+              </FormField>
+            </div>
+          </FormSection>
+
+          <FormSection title="Kontak & alamat" description="Semua opsional — SIMGOS tidak mengirim kontak maupun alamat unit.">
+            <div className="grid gap-3 @md/form:grid-cols-3">
+              <FormField label="Telepon" hint="phone" error={errors.telecomPhone?.message}>
+                {(a) => <Input {...a} {...register("telecomPhone")} type="tel" inputMode="tel" autoComplete="tel" placeholder="0434…" />}
+              </FormField>
+              <FormField label="Email" hint="email" error={errors.telecomEmail?.message}>
+                {(a) => <Input {...a} {...ID_INPUT} {...register("telecomEmail")} type="email" autoComplete="email" placeholder="unit@rsud.go.id" />}
+              </FormField>
+              <FormField label="Situs web" hint="url" error={errors.telecomUrl?.message}>
+                {(a) => <Input {...a} {...ID_INPUT} {...register("telecomUrl")} type="url" inputMode="url" autoComplete="url" placeholder="https://…" />}
+              </FormField>
+            </div>
+            <FormField label="Alamat" hint="address.line — jalan, nomor, gedung" error={errors.addressLine?.message}>
+              {(a) => (
+                <Textarea
+                  {...a}
+                  {...register("addressLine")}
+                  rows={1}
+                  autoComplete="street-address"
+                  placeholder="mis. Jl. Trans Sulawesi, Tutuyan"
+                  className="min-h-9"
+                />
+              )}
+            </FormField>
+            <div className="grid gap-3 @md/form:grid-cols-[minmax(0,1fr)_minmax(0,10rem)]">
+              <FormField label="Kota / kabupaten" hint="address.city" error={errors.city?.message}>
+                {(a) => <Input {...a} {...register("city")} autoComplete="address-level2" placeholder="mis. Bolaang Mongondow Timur" />}
+              </FormField>
+              <FormField label="Kode pos" hint="Opsional" error={errors.postalCode?.message}>
+                {(a) => <Input {...a} {...NUMERIC} {...register("postalCode")} autoComplete="postal-code" maxLength={5} placeholder="95783" className={MONO} />}
+              </FormField>
+            </div>
+            <fieldset className="space-y-1.5">
+              <legend className="text-xs font-medium">
+                Kode wilayah{" "}
+                <span className="font-normal text-muted-foreground">— Kemendagri (administrativeCode); tiap kode diawali kode di atasnya</span>
+              </legend>
+              <div className="grid grid-cols-2 gap-3 @2xl/form:grid-cols-4">
+                <FormField label="Provinsi" hint="2 digit" error={errors.province?.message}>
+                  {(a) => (
+                    <Input {...a} {...NUMERIC} {...register("province", { onChange: () => revalidate("province", "cityCode", "district", "village") })} maxLength={2} placeholder="71" className={MONO} />
+                  )}
+                </FormField>
+                <FormField label="Kab/kota" hint="4 digit" error={errors.cityCode?.message}>
+                  {(a) => (
+                    <Input {...a} {...NUMERIC} {...register("cityCode", { onChange: () => revalidate("cityCode", "district", "village") })} maxLength={4} placeholder="7110" className={MONO} />
+                  )}
+                </FormField>
+                <FormField label="Kecamatan" hint="6 digit" error={errors.district?.message}>
+                  {(a) => (
+                    <Input {...a} {...NUMERIC} {...register("district", { onChange: () => revalidate("district", "village") })} maxLength={6} placeholder="711001" className={MONO} />
+                  )}
+                </FormField>
+                <FormField label="Desa/kel." hint="8–10 digit" error={errors.village?.message}>
+                  {(a) => <Input {...a} {...NUMERIC} {...register("village", { onChange: () => revalidate("village") })} maxLength={10} placeholder="7110012001" className={MONO} />}
+                </FormField>
+              </div>
+            </fieldset>
+          </FormSection>
+
+          <OrganizationDigest digest={formDigest} />
+
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {submitCount > 0 && errorCount > 0 ? (
+              <span className="text-destructive">{errorCount} isian perlu diperbaiki</span>
+            ) : (
+              <>
+                Kolom bertanda <span className="text-destructive">*</span> wajib diisi
+              </>
+            )}
+          </SubmitBar>
+        </form>
+      ) : (
+        <form
+          noValidate
+          className="@container/form space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleRawSubmit();
+          }}
+        >
+          {needsId && idField}
+          <OrganizationDigest digest={rawDigest.digest} problem={rawDigest.problem} />
+          <RawJsonEditor
+            ref={rawRef}
+            value={rawJson}
+            onChange={(v) => {
+              setRawJson(v);
+              setRawError(null);
+            }}
+            error={rawError}
+            placeholder='{ "resourceType": "Organization", … }'
+            onSyncFromForm={syncRaw}
+          />
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {rawDigest.digest && rawDigest.digest.warnings.length > 0 && (
+              <span className="text-warning">{rawDigest.digest.warnings.length} peringatan — lihat ringkasan di atas</span>
+            )}
+          </SubmitBar>
+        </form>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────
+// Komponen utama
+// ─────────────────────────────────────────────
+
+export default function OrganizationForm({ method, onSubmit, loading, autofillRaw }: ResourceFormProps<OrganizationPayload>) {
+  if (method === "GET") {
+    return <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />;
+  }
+  return (
     <MutationForm
       method={method}
       loading={loading}
-      onSubmit={(params) =>
-        onSubmit({
-          payload: params.payload,
-          resourceId: params.resourceId,
-        })
-      }
+      // JSON Patch (array) dikirim apa adanya sebagai body PATCH.
+      onSubmit={(params) => onSubmit(params as { payload: OrganizationPayload; resourceId?: string })}
+      autofillRaw={autofillRaw}
     />
   );
 }

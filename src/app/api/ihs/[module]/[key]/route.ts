@@ -25,6 +25,7 @@ import {
 } from "@/app/lib/ihs/composition-section";
 import { subjectRefOf } from "@/app/lib/ihs/registry";
 import { isLocationModule, normalizeLocationPayload } from "@/app/lib/ihs/location-payload";
+import { enrichOrganizationPayload } from "@/app/lib/ihs/organization-payload";
 import type { DependsRef } from "@/app/lib/ihs/registry";
 import {
   enrichDiagnosticReportPerformer,
@@ -348,6 +349,13 @@ export async function GET(
     // (handleClinicalPostResult).
     if (isLocationModule(spec.module)) {
       enriched.push(...normalizeLocationPayload(spec.module, result.payload as Record<string, unknown>));
+    }
+
+    // Organization: `active` staging bisa basi (disalin trigger hanya saat baris
+    // di-update) → ambil live dari master.ruangan; `identifier` kosong → kode
+    // unit. SELECT saja. Lihat lib/ihs/organization-payload.ts.
+    if (spec.module === "organization") {
+      enriched.push(...(await enrichOrganizationPayload(key, result.payload as Record<string, unknown>)));
     }
 
     // Observation LAB (jenis=6): tabel SIMGOS `parameter_hasil_to_loinc` rusak
