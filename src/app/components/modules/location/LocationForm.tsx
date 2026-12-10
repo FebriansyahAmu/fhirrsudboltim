@@ -1,726 +1,814 @@
-/**
- * components/modules/location/LocationForm.tsx
- *
- * Form input untuk resource Location.
- * Mendukung dua mode:
- *   - Form : field-by-field dengan validasi Yup + react-hook-form
- *   - Raw JSON : edit payload langsung
- *
- * Pola konsisten dengan EncounterForm.tsx dan AllergyIntoleranceForm.tsx.
- *
- * Catatan khusus Location:
- *   - `identifier.system` menggunakan Org_id dari env (tidak diinput user)
- *   - Telecom terdiri dari 3 field tetap: phone, email, url — semua opsional
- *   - `position` opsional — kosongkan jika tidak ada koordinat GPS
- *   - `managingOrganization` adalah Org_Poli yang diinput user (bukan Org_id utama)
- */
-
 "use client";
 
-import { useForm, type Resolver } from "react-hook-form";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Controller,
+  useForm,
+  useWatch,
+  type FieldErrors,
+  type FieldPath,
+  type Resolver,
+} from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
-import { useState } from "react";
-
+import { Building2Icon, FingerprintIcon, HashIcon, NetworkIcon, TextSearchIcon } from "lucide-react";
 import {
   locationFormSchema,
   locationGetSchema,
-  LOCATION_PHYSICAL_TYPE_DISPLAY,
   type LocationFormValues,
   type LocationGetValues,
+  type LocationOperationalCode,
+  type LocationPhysicalTypeCode,
+  type LocationSearchMode,
+  type LocationServiceClass,
 } from "@/app/lib/schemas/location.schema";
 import type { LocationPayload } from "@/app/lib/types/fhir";
 import type { HttpMethod } from "@/app/lib/types/api";
 import { safeJsonParse, safeJsonStringify } from "@/app/lib/utils/security";
+import { ChoiceField, type ChoiceOption } from "@/app/components/modules/form/ChoiceField";
+import { FormField } from "@/app/components/modules/form/FormField";
+import { FormSection } from "@/app/components/modules/form/FormSection";
+import { ID_INPUT, countErrors, patchError } from "@/app/components/modules/form/form-utils";
+import { PayloadModeToggle, type PayloadMode } from "@/app/components/modules/form/PayloadModeToggle";
+import { RawJsonEditor } from "@/app/components/modules/form/RawJsonEditor";
+import { RefInput } from "@/app/components/modules/form/RefInput";
+import { SubmitBar } from "@/app/components/modules/form/SubmitBar";
+import type { AutofillRaw, ResourceFormProps } from "@/app/components/modules/form/types";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { LocationDigest, digestLocation, useLocationDigest } from "./LocationDigest";
+import {
+  MODE_OPTIONS,
+  OPERATIONAL_OPTIONS,
+  OPERATIONAL_SYSTEM,
+  PHYSICAL_TYPE_OPTIONS,
+  PHYSICAL_TYPE_SYSTEM,
+  SERVICE_CLASS_OPTIONS,
+  SERVICE_CLASS_SYSTEM,
+  SERVICE_CLASS_URL,
+  STATUS_OPTIONS,
+  identifierSystem,
+  modeMeta,
+  operationalMeta,
+  physicalTypeMeta,
+  serviceClassMeta,
+  statusMeta,
+} from "./location-options";
+
+const ENDPOINT = "/Location";
+const UUID_HINT = "UUID dari Satu Sehat (36 karakter)";
+const MONO = "font-mono text-xs md:text-xs";
+const DECIMAL = { ...ID_INPUT, type: "text", inputMode: "decimal" } as const;
+
+/** Contoh payload — tempat tidur seperti bentukan SIMGOS. Ganti referensinya sebelum kirim. */
+const EXAMPLE_LOCATION = JSON.stringify(
+  {
+    resourceType: "Location",
+    identifier: [{ system: identifierSystem(), value: "1-1" }],
+    status: "active",
+    operationalStatus: { system: OPERATIONAL_SYSTEM, code: "U", display: "Unoccupied" },
+    name: "VIP 1, KAMAR VIP, PERAWATAN UMUM VIP",
+    mode: "instance",
+    physicalType: { coding: [{ system: PHYSICAL_TYPE_SYSTEM, code: "bd", display: "Bed" }] },
+    managingOrganization: { reference: "Organization/00000000-0000-0000-0000-000000000000" },
+    partOf: { reference: "Location/00000000-0000-0000-0000-000000000000", display: "KAMAR VIP, PERAWATAN UMUM VIP" },
+    extension: [
+      {
+        url: SERVICE_CLASS_URL,
+        valueCodeableConcept: { coding: [{ system: SERVICE_CLASS_SYSTEM, code: "vip", display: "Kelas VIP" }] },
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+/** Templat PATCH (JSON Patch, RFC 6902) — perubahan yang umum untuk lokasi. */
+const PATCH_TEMPLATES = {
+  occupancy: {
+    label: "Hunian tempat tidur",
+    note: "mengganti hunian tempat tidur — replace /operationalStatus menjadi Occupied (terisi).",
+    ops: [{ op: "replace", path: "/operationalStatus", value: { system: OPERATIONAL_SYSTEM, code: "O", display: "Occupied" } }],
+  },
+  status: {
+    label: "Nonaktifkan",
+    note: "menonaktifkan lokasi — replace /status menjadi inactive.",
+    ops: [{ op: "replace", path: "/status", value: "inactive" }],
+  },
+  name: {
+    label: "Ganti nama",
+    note: "mengganti nama lokasi — replace /name.",
+    ops: [{ op: "replace", path: "/name", value: "NAMA LOKASI BARU" }],
+  },
+  serviceClass: {
+    label: "Kelas layanan",
+    note: "mengganti kelas layanan kamar / tempat tidur — replace /extension.",
+    ops: [
+      {
+        op: "replace",
+        path: "/extension",
+        value: [
+          { url: SERVICE_CLASS_URL, valueCodeableConcept: { coding: [{ system: SERVICE_CLASS_SYSTEM, code: "3", display: "Kelas 3" }] } },
+        ],
+      },
+    ],
+  },
+} as const;
+type PatchTemplate = keyof typeof PATCH_TEMPLATES;
+const PATCH_CHOICES: ChoiceOption<PatchTemplate>[] = (Object.keys(PATCH_TEMPLATES) as PatchTemplate[]).map((k) => ({
+  value: k,
+  label: PATCH_TEMPLATES[k].label,
+}));
+const patchJsonOf = (k: PatchTemplate) => JSON.stringify(PATCH_TEMPLATES[k].ops, null, 2);
+
+const choicesOf = <V extends string>(opts: readonly { value: V; label: string; icon?: ChoiceOption["icon"] }[]) =>
+  opts.map((o) => ({ value: o.value, label: o.label, ...(o.icon ? { icon: o.icon } : {}) })) as ChoiceOption<V>[];
+
+const PHYSICAL_CHOICES = choicesOf<LocationPhysicalTypeCode>(PHYSICAL_TYPE_OPTIONS);
+const STATUS_CHOICES = choicesOf(STATUS_OPTIONS);
+const MODE_CHOICES = choicesOf(MODE_OPTIONS);
+const OPERATIONAL_CHOICES = choicesOf<LocationOperationalCode>(OPERATIONAL_OPTIONS);
+const CLASS_CHOICES = [
+  { value: "", label: "Tanpa kelas" },
+  ...choicesOf<LocationServiceClass>(SERVICE_CLASS_OPTIONS),
+] as ChoiceOption<"" | LocationServiceClass>[];
 
 // ─────────────────────────────────────────────
-// Props
+// GET
 // ─────────────────────────────────────────────
 
-interface LocationFormProps {
-  method: HttpMethod;
-  loading: boolean;
-  onSubmit: (params: {
-    payload?: LocationPayload;
-    resourceId?: string;
-    queryParams?: Record<string, string | undefined>;
-  }) => void;
-}
-
-// ─────────────────────────────────────────────
-// Shared UI primitives
-// ─────────────────────────────────────────────
-
-interface FieldProps {
-  label: string;
-  required?: boolean;
-  hint?: string;
-  error?: string;
-  children: React.ReactNode;
-}
-
-function Field({ label, required, hint, error, children }: FieldProps) {
-  return (
-    <div className="space-y-1.5">
-      <label className="flex items-baseline gap-1.5 text-[12px] font-semibold text-slate-600">
-        {label}
-        {required && (
-          <span className="text-red-400 font-bold" aria-hidden="true">
-            *
-          </span>
-        )}
-        {hint && (
-          <span className="text-slate-400 font-normal text-[11px]">
-            — {hint}
-          </span>
-        )}
-      </label>
-      {children}
-      {error && (
-        <p className="flex items-center gap-1 text-[11px] text-red-600" role="alert">
-          <ErrorIcon />
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <div className="h-px flex-1 bg-slate-100" />
-        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest whitespace-nowrap">
-          {title}
-        </span>
-        <div className="h-px flex-1 bg-slate-100" />
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function ErrorIcon() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 11 11" fill="none" className="shrink-0">
-      <circle cx="5.5" cy="5.5" r="4.5" stroke="currentColor" strokeWidth="1.2" />
-      <path d="M5.5 3.5V5.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-      <circle cx="5.5" cy="7.5" r="0.5" fill="currentColor" />
-    </svg>
-  );
-}
-
-function RefPrefix({ label }: { label: string }) {
-  return (
-    <span className="flex items-center px-2.5 bg-slate-50 border border-r-0 border-slate-200 rounded-l-xl text-[11px] text-slate-400 font-mono whitespace-nowrap">
-      {label}
-    </span>
-  );
-}
-
-// ─────────────────────────────────────────────
-// Input class helpers
-// ─────────────────────────────────────────────
-
-const inputBase =
-  "w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-400/40 focus:border-teal-400 transition-all duration-150";
-
-const inputErr =
-  "w-full bg-white border border-red-300 rounded-xl px-3 py-2.5 text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-red-300/40 focus:border-red-400 transition-all duration-150";
-
-function ic(hasError: boolean) {
-  return hasError ? inputErr : inputBase;
-}
-
-// ─────────────────────────────────────────────
-// Submit button
-// ─────────────────────────────────────────────
-
-const SUBMIT_COLOR: Partial<Record<HttpMethod, string>> = {
-  GET: "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-200",
-  POST: "bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-200",
-  PUT: "bg-amber-600 hover:bg-amber-700 text-white shadow-sm shadow-amber-200",
-  PATCH: "bg-violet-600 hover:bg-violet-700 text-white shadow-sm shadow-violet-200",
-};
-
-function SubmitButton({ method, loading }: { method: HttpMethod; loading: boolean }) {
-  const colorCls = loading
-    ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-    : (SUBMIT_COLOR[method] ?? "bg-slate-600 hover:bg-slate-700 text-white");
-
-  return (
-    <button
-      type="submit"
-      disabled={loading}
-      className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${colorCls}`}
-    >
-      {loading ? (
-        <>
-          <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          Mengirim...
-        </>
-      ) : (
-        <>
-          <span className="font-mono font-bold text-xs">{method}</span>
-          <span>/Location</span>
-        </>
-      )}
-    </button>
-  );
-}
-
-// ─────────────────────────────────────────────
-// GET form
-// ─────────────────────────────────────────────
+const SEARCH_MODES: readonly (ChoiceOption<LocationSearchMode> & { hint: string; field: string; placeholder: string })[] = [
+  { value: "id", label: "ID", icon: HashIcon, hint: "Ambil satu lokasi berdasarkan ID Satu Sehat.", field: "ID Location", placeholder: "UUID Location" },
+  {
+    value: "identifier",
+    label: "Kode lokasi",
+    icon: FingerprintIcon,
+    hint: "identifier fasilitas — SIMGOS: kode ruangan, atau <id>-<induk> untuk kamar & tempat tidur.",
+    field: "Kode lokasi",
+    placeholder: "mis. 101020204 atau 1-1",
+  },
+  { value: "name", label: "Nama", icon: TextSearchIcon, hint: "Nama lokasi (awal kata cukup).", field: "Nama lokasi", placeholder: "mis. PERAWATAN UMUM" },
+  {
+    value: "organization",
+    label: "Pengelola",
+    icon: Building2Icon,
+    hint: "Semua lokasi yang dikelola satu Organization.",
+    field: "ID Organization",
+    placeholder: "UUID Organization",
+  },
+  {
+    value: "partof",
+    label: "Induk",
+    icon: NetworkIcon,
+    hint: "Semua lokasi di bawah satu lokasi induk, mis. tempat tidur dalam satu kamar.",
+    field: "ID lokasi induk",
+    placeholder: "UUID Location induk",
+  },
+];
 
 function GetForm({
-  loading,
   onSubmit,
+  loading,
 }: {
+  onSubmit: (params: { queryParams?: Record<string, string | undefined>; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: {
-    resourceId?: string;
-    queryParams: Record<string, string | undefined>;
-  }) => void;
 }) {
   const {
     register,
+    control,
     handleSubmit,
+    clearErrors,
     formState: { errors },
   } = useForm<LocationGetValues>({
     resolver: yupResolver(locationGetSchema) as unknown as Resolver<LocationGetValues>,
+    defaultValues: { mode: "identifier", value: "" },
   });
+  const mode = (useWatch({ control, name: "mode" }) ?? "identifier") as LocationSearchMode;
+  const meta = SEARCH_MODES.find((m) => m.value === mode) ?? SEARCH_MODES[0];
+  const mono = mode !== "name";
 
-  const onValid = (data: LocationGetValues) => {
-    onSubmit({
-      resourceId: data.locationId || undefined,
-      queryParams: {
-        name: data.name || undefined,
-        status: data.status || undefined,
-      },
-    });
+  const onValid = (d: LocationGetValues) => {
+    const v = d.value.trim();
+    if (d.mode === "id") return onSubmit({ resourceId: v });
+    if (d.mode === "identifier") return onSubmit({ queryParams: { identifier: `${identifierSystem()}|${v}` } });
+    onSubmit({ queryParams: { [d.mode]: v } });
   };
 
   return (
-    <form onSubmit={handleSubmit(onValid)} noValidate className="space-y-4">
-      <Section title="Parameter Pencarian">
-        <Field
-          label="ID Location"
-          hint="Opsional — kosongkan untuk list"
-          error={errors.locationId?.message}
-        >
-          <input
-            {...register("locationId")}
-            type="text"
-            placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-            className={`${ic(!!errors.locationId)} font-mono`}
-            autoComplete="off"
+    <search aria-label="Cari Location" className="block">
+      <form onSubmit={handleSubmit(onValid)} noValidate className="@container/form space-y-5">
+        <FormSection title="Parameter pencarian" description="Pilih cara mencari — isian menyesuaikan.">
+          <Controller
+            control={control}
+            name="mode"
+            render={({ field }) => (
+              <FormField label="Cari dengan" hint={meta.hint}>
+                {(a) => (
+                  <ChoiceField
+                    {...a}
+                    ref={field.ref}
+                    variant="pills"
+                    options={SEARCH_MODES}
+                    value={field.value}
+                    onChange={(v) => {
+                      field.onChange(v);
+                      clearErrors();
+                    }}
+                    onBlur={field.onBlur}
+                  />
+                )}
+              </FormField>
+            )}
           />
-        </Field>
-
-        <Field label="Nama Lokasi" hint="Opsional" error={errors.name?.message}>
-          <input
-            {...register("name")}
-            type="text"
-            placeholder="PENYAKIT DALAM"
-            className={ic(!!errors.name)}
-          />
-        </Field>
-
-        <Field label="Status" error={errors.status?.message}>
-          <select {...register("status")} className={ic(!!errors.status)}>
-            <option value="">Semua status</option>
-            <option value="active">Active</option>
-            <option value="suspended">Suspended</option>
-            <option value="inactive">Inactive</option>
-          </select>
-        </Field>
-      </Section>
-
-      <SubmitButton method="GET" loading={loading} />
-    </form>
+          <FormField label={meta.field} required error={errors.value?.message}>
+            {(a) =>
+              mode === "organization" ? (
+                <RefInput {...a} prefix="Organization/" {...register("value")} placeholder={meta.placeholder} />
+              ) : mode === "partof" ? (
+                <RefInput {...a} prefix="Location/" {...register("value")} placeholder={meta.placeholder} />
+              ) : (
+                <Input
+                  {...a}
+                  {...(mono ? ID_INPUT : { autoComplete: "off" })}
+                  {...register("value")}
+                  placeholder={meta.placeholder}
+                  className={mono ? MONO : undefined}
+                />
+              )
+            }
+          </FormField>
+        </FormSection>
+        <SubmitBar method="GET" endpoint={ENDPOINT} loading={loading} />
+      </form>
+    </search>
   );
 }
 
 // ─────────────────────────────────────────────
-// Mutation form — POST / PUT / PATCH
+// POST / PUT / PATCH
 // ─────────────────────────────────────────────
+
+const baseDefaults = (): LocationFormValues => ({
+  locationId: "",
+  identifierValue: "",
+  physicalType: "ro",
+  name: "",
+  description: "",
+  status: "active",
+  mode: "instance",
+  operationalStatus: "",
+  serviceClass: "",
+  partOfId: "",
+  partOfDisplay: "",
+  managingOrganizationId: "",
+  telecomPhone: "",
+  telecomEmail: "",
+  telecomUrl: "",
+  latitude: "",
+  longitude: "",
+  altitude: "",
+});
+
+type Values = Partial<LocationFormValues>;
+
+/** Rakit payload dari isian. Toleran terhadap isian belum lengkap (dipakai ringkasan langsung). */
+function buildPayload(data: Values, method: HttpMethod): LocationPayload {
+  const t = (v: string | undefined) => (v ?? "").trim();
+  const id = t(data.locationId);
+  const pt = physicalTypeMeta(data.physicalType);
+  const op = data.physicalType === "bd" ? operationalMeta(data.operationalStatus) : undefined;
+  const cls = data.physicalType === "ro" || data.physicalType === "bd" ? serviceClassMeta(data.serviceClass) : undefined;
+  const partOf = t(data.partOfId);
+  const org = t(data.managingOrganizationId);
+  const lat = t(data.latitude);
+  const lng = t(data.longitude);
+  const alt = t(data.altitude);
+  const telecom = [
+    t(data.telecomPhone) ? { system: "phone" as const, value: t(data.telecomPhone), use: "work" as const } : null,
+    t(data.telecomEmail) ? { system: "email" as const, value: t(data.telecomEmail), use: "work" as const } : null,
+    t(data.telecomUrl) ? { system: "url" as const, value: t(data.telecomUrl), use: "work" as const } : null,
+  ].filter((x) => x !== null);
+
+  return {
+    resourceType: "Location",
+    // PUT: id di body wajib sama dengan id di URL.
+    ...(method === "PUT" && id ? { id } : {}),
+    identifier: [{ system: identifierSystem(), value: t(data.identifierValue) }],
+    status: data.status ?? "active",
+    ...(op ? { operationalStatus: { system: OPERATIONAL_SYSTEM, code: op.value, display: op.display } } : {}),
+    name: t(data.name),
+    ...(t(data.description) ? { description: t(data.description) } : {}),
+    mode: data.mode ?? "instance",
+    ...(telecom.length ? { telecom } : {}),
+    physicalType: {
+      coding: pt ? [{ system: PHYSICAL_TYPE_SYSTEM, code: pt.value, display: pt.display }] : [],
+    },
+    ...(lat && lng
+      ? { position: { latitude: Number(lat), longitude: Number(lng), ...(alt ? { altitude: Number(alt) } : {}) } }
+      : {}),
+    managingOrganization: { reference: org ? `Organization/${org}` : "" },
+    ...(partOf
+      ? { partOf: { reference: `Location/${partOf}`, ...(t(data.partOfDisplay) ? { display: t(data.partOfDisplay) } : {}) } }
+      : {}),
+    ...(cls
+      ? {
+          extension: [
+            {
+              url: SERVICE_CLASS_URL,
+              valueCodeableConcept: { coding: [{ system: SERVICE_CLASS_SYSTEM, code: cls.value, display: cls.display }] },
+            },
+          ],
+        }
+      : {}),
+  };
+}
+
+/** Urutan fokus galat = urutan tampil di form. */
+const FOCUS_ORDER: FieldPath<LocationFormValues>[] = [
+  "locationId",
+  "physicalType",
+  "name",
+  "description",
+  "identifierValue",
+  "status",
+  "mode",
+  "operationalStatus",
+  "serviceClass",
+  "partOfId",
+  "partOfDisplay",
+  "managingOrganizationId",
+  "telecomPhone",
+  "telecomEmail",
+  "telecomUrl",
+  "latitude",
+  "longitude",
+  "altitude",
+];
 
 function MutationForm({
   method,
-  loading,
   onSubmit,
+  loading,
+  autofillRaw,
 }: {
   method: HttpMethod;
+  onSubmit: (params: { payload: LocationPayload | unknown[]; resourceId?: string }) => void;
   loading: boolean;
-  onSubmit: (params: { payload: LocationPayload; resourceId?: string }) => void;
+  autofillRaw?: AutofillRaw;
 }) {
-  const [mode, setMode] = useState<"form" | "raw">("form");
-  const [rawJson, setRawJson] = useState("");
+  const isPatch = method === "PATCH";
+  const needsId = method === "PUT" || isPatch;
+
+  const [mode, setMode] = useState<PayloadMode>("form");
+  const [rawJson, setRawJson] = useState(EXAMPLE_LOCATION);
+  const [patchTemplate, setPatchTemplate] = useState<PatchTemplate>("occupancy");
+  const [patchJson, setPatchJson] = useState(() => patchJsonOf("occupancy"));
+  const [rawId, setRawId] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
+  const [rawIdError, setRawIdError] = useState<string | null>(null);
+  const rawRef = useRef<HTMLTextAreaElement>(null);
+  const rawIdRef = useRef<HTMLInputElement>(null);
 
-  const needsId = method === "PUT" || method === "PATCH";
+  const rawDigest = useLocationDigest(mode === "raw" && !isPatch ? rawJson : "");
 
+  // Autofill dari panel SIMGOS → pindah ke JSON mentah & isi payload.
+  useEffect(() => {
+    if (!autofillRaw?.json) return;
+    const parsed = safeJsonParse(autofillRaw.json);
+    setMode("raw");
+    setRawJson(autofillRaw.json);
+    setRawError(null);
+    setRawIdError(null);
+    const id = parsed && typeof parsed === "object" ? (parsed as { id?: unknown }).id : null;
+    setRawId(typeof id === "string" ? id : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya saat nonce berganti
+  }, [autofillRaw?.nonce]);
+
+  const form = useForm<LocationFormValues>({
+    resolver: yupResolver(locationFormSchema) as unknown as Resolver<LocationFormValues>,
+    defaultValues: baseDefaults(),
+    shouldFocusError: false,
+  });
   const {
     register,
+    control,
     handleSubmit,
     getValues,
     setValue,
-    formState: { errors },
-  } = useForm<LocationFormValues>({
-    resolver: yupResolver(locationFormSchema) as unknown as Resolver<LocationFormValues>,
-    defaultValues: {
-      locationId: "",
-      identifierValue: "SS-UKP-POLI-ROOM",
-      status: "active",
-      mode: "instance",
-      name: "PENYAKIT DALAM",
-      description: "PENYAKIT DALAM",
-      physicalTypeCode: "ro",
-      telecomPhone: "",
-      telecomEmail: "",
-      telecomUrl: "",
-      latitude: undefined,
-      longitude: undefined,
-      altitude: 0,
-      managingOrganizationId: crypto.randomUUID(),
-    },
-  });
+    setError,
+    setFocus,
+    trigger,
+    formState: { errors, submitCount },
+  } = form;
 
-  /**
-   * Bangun payload FHIR R4 dari nilai form yang sudah tervalidasi.
-   *
-   * - identifier.system  pakai Org_id dari env
-   * - telecom            hanya sertakan channel yang ada nilainya
-   * - position           hanya sertakan jika latitude dan longitude diisi
-   */
-  const buildPayload = (data: LocationFormValues): LocationPayload => {
-    const orgId = process.env.NEXT_PUBLIC_SATU_SEHAT_ORG_ID ?? "ORG_ID_NOT_SET";
+  const watched = useWatch({ control }) as Values;
+  const formDigest = useMemo(
+    () => (mode === "form" ? digestLocation(buildPayload(watched, method) as unknown as Record<string, unknown>) : null),
+    [mode, watched, method],
+  );
 
-    // Telecom — hanya sertakan channel yang diisi
-    const telecom = [
-      data.telecomPhone
-        ? { system: "phone" as const, value: data.telecomPhone, use: "work" as const }
-        : null,
-      data.telecomEmail
-        ? { system: "email" as const, value: data.telecomEmail, use: "work" as const }
-        : null,
-      data.telecomUrl
-        ? { system: "url" as const, value: data.telecomUrl, use: "work" as const }
-        : null,
-    ].filter(Boolean) as LocationPayload["telecom"];
+  const revalidate = (...names: FieldPath<LocationFormValues>[]) => {
+    if (submitCount > 0) void trigger(names);
+  };
 
-    // Position — hanya sertakan jika kedua koordinat ada
-    const hasPosition =
-      data.latitude !== undefined && data.longitude !== undefined;
-    const position = hasPosition
-      ? {
-          longitude: data.longitude!,
-          latitude: data.latitude!,
-          altitude: data.altitude ?? 0,
-        }
-      : undefined;
+  const physical = watched.physicalType;
+  const isBed = physical === "bd";
+  const hasClass = physical === "ro" || isBed;
 
-    return {
-      resourceType: "Location",
-
-      identifier: [
-        {
-          system: `http://sys-ids.kemkes.go.id/location/${orgId}`,
-          value: data.identifierValue,
-        },
-      ],
-
-      status: data.status,
-      name: data.name,
-      ...(data.description ? { description: data.description } : {}),
-      mode: data.mode,
-
-      ...(telecom && telecom.length > 0 ? { telecom } : {}),
-
-      physicalType: {
-        coding: [
-          {
-            system: "http://terminology.hl7.org/CodeSystem/location-physical-type",
-            code: data.physicalTypeCode,
-            display: LOCATION_PHYSICAL_TYPE_DISPLAY[data.physicalTypeCode],
-          },
-        ],
-      },
-
-      ...(position ? { position } : {}),
-
-      managingOrganization: {
-        reference: `Organization/${data.managingOrganizationId}`,
-      },
-    };
+  // Ganti tipe fisik → hunian hanya untuk tempat tidur (bawaan: Kosong); kelas hanya ruang/tempat tidur.
+  const applyPhysical = (next: LocationPhysicalTypeCode) => {
+    const opts = { shouldDirty: true } as const;
+    setValue("physicalType", next, opts);
+    if (next === "bd" && !getValues("operationalStatus")) setValue("operationalStatus", "U", opts);
+    if (next !== "bd") setValue("operationalStatus", "", opts);
+    if (next !== "ro" && next !== "bd") setValue("serviceClass", "", opts);
+    revalidate("physicalType", "operationalStatus", "serviceClass");
   };
 
   const onValidForm = (data: LocationFormValues) => {
-    onSubmit({
-      payload: buildPayload(data),
-      resourceId: needsId ? data.locationId || undefined : undefined,
-    });
+    if (method === "PUT" && !data.locationId.trim()) {
+      setError("locationId", { message: "ID Location wajib untuk PUT" });
+      setFocus("locationId");
+      return;
+    }
+    onSubmit({ payload: buildPayload(data, method), resourceId: method === "PUT" ? data.locationId.trim() : undefined });
   };
 
-  const handleRawSubmit = (e: React.SyntheticEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const parsed = safeJsonParse(rawJson);
-    if (!parsed) {
-      setRawError("JSON tidak valid. Periksa format payload Anda.");
+  // Fokus ke galat pertama sesuai urutan tampil (PUT tanpa ID ikut dilaporkan).
+  const onInvalidForm = (errs: FieldErrors<LocationFormValues>) => {
+    if (method === "PUT" && !getValues("locationId").trim()) {
+      setError("locationId", { message: "ID Location wajib untuk PUT" });
+      window.setTimeout(() => setFocus("locationId"), 0);
+      return;
+    }
+    const first = FOCUS_ORDER.find((n) => errs[n as keyof LocationFormValues]);
+    if (first) setFocus(first);
+  };
+
+  const handleRawSubmit = () => {
+    const text = isPatch ? patchJson : rawJson;
+    const parsed = safeJsonParse(text);
+    let error: string | null = null;
+    if (parsed === null || typeof parsed !== "object") {
+      error = "JSON tidak valid. Periksa tanda kutip, koma, dan kurung.";
+    } else if (isPatch) {
+      error = patchError(parsed);
+    } else if (Array.isArray(parsed) || (parsed as { resourceType?: unknown }).resourceType !== "Location") {
+      error = 'Payload harus berupa objek dengan "resourceType": "Location". Untuk JSON Patch, pilih metode PATCH.';
+    }
+    if (error) {
+      setRawError(error);
+      rawRef.current?.focus();
       return;
     }
     setRawError(null);
-    onSubmit({ payload: parsed as LocationPayload });
+    // PUT/PATCH butuh ID di URL: dari isian, atau (PUT) dari `id` di payload.
+    const fromBody = !isPatch && typeof (parsed as { id?: unknown }).id === "string" ? (parsed as { id: string }).id : "";
+    const id = rawId.trim() || fromBody;
+    if (needsId && !id) {
+      setRawIdError(`ID Location wajib untuk ${method}`);
+      rawIdRef.current?.focus();
+      return;
+    }
+    setRawIdError(null);
+    onSubmit({ payload: parsed as LocationPayload | unknown[], resourceId: needsId ? id : undefined });
   };
 
   const syncRaw = () => {
-    const values = getValues();
-    const orgId = process.env.NEXT_PUBLIC_SATU_SEHAT_ORG_ID ?? "ORG_ID_NOT_SET";
-
-    const preview = {
-      resourceType: "Location",
-      identifier: [
-        {
-          system: `http://sys-ids.kemkes.go.id/location/${orgId}`,
-          value: values.identifierValue,
-        },
-      ],
-      status: values.status,
-      name: values.name,
-      description: values.description,
-      mode: values.mode,
-      telecom: [
-        values.telecomPhone && { system: "phone", value: values.telecomPhone, use: "work" },
-        values.telecomEmail && { system: "email", value: values.telecomEmail, use: "work" },
-        values.telecomUrl && { system: "url", value: values.telecomUrl, use: "work" },
-      ].filter(Boolean),
-      physicalType: {
-        coding: [
-          {
-            system: "http://terminology.hl7.org/CodeSystem/location-physical-type",
-            code: values.physicalTypeCode,
-            display: LOCATION_PHYSICAL_TYPE_DISPLAY[values.physicalTypeCode] ?? values.physicalTypeCode,
-          },
-        ],
-      },
-      position:
-        values.latitude !== undefined && values.longitude !== undefined
-          ? { longitude: values.longitude, latitude: values.latitude, altitude: values.altitude ?? 0 }
-          : undefined,
-      managingOrganization: {
-        reference: `Organization/${values.managingOrganizationId}`,
-      },
-    };
-    setRawJson(safeJsonStringify(preview));
+    setRawJson(safeJsonStringify(buildPayload(getValues(), method)));
+    setRawError(null);
   };
+
+  const errorCount = countErrors(errors as FieldErrors);
+  const endpoint = needsId ? `${ENDPOINT}/{id}` : ENDPOINT;
+
+  const idField = (
+    <FormField
+      label="ID Location"
+      required
+      hint={isPatch ? UUID_HINT : "Diambil dari “id” di payload bila dikosongkan"}
+      error={rawIdError ?? undefined}
+    >
+      {(a) => (
+        <Input
+          {...a}
+          {...ID_INPUT}
+          ref={rawIdRef}
+          value={rawId}
+          onChange={(e) => {
+            setRawId(e.target.value);
+            setRawIdError(null);
+          }}
+          placeholder="UUID Location"
+          className={MONO}
+        />
+      )}
+    </FormField>
+  );
+
+  // PATCH: hanya JSON Patch — form tidak berlaku.
+  if (isPatch) {
+    return (
+      <form
+        noValidate
+        className="@container/form space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleRawSubmit();
+        }}
+      >
+        <p className="text-xs text-pretty text-muted-foreground">
+          PATCH Satu Sehat memakai <span className="font-medium text-foreground">JSON Patch</span> (RFC 6902): array
+          operasi yang hanya mengubah bagian tertentu. Templat terpilih {PATCH_TEMPLATES[patchTemplate].note}
+        </p>
+        {idField}
+        <FormField label="Templat" hint="Mengganti isi JSON Patch di bawah">
+          {(a) => (
+            <ChoiceField
+              {...a}
+              variant="pills"
+              options={PATCH_CHOICES}
+              value={patchTemplate}
+              onChange={(k) => {
+                setPatchTemplate(k);
+                setPatchJson(patchJsonOf(k));
+                setRawError(null);
+              }}
+            />
+          )}
+        </FormField>
+        <RawJsonEditor
+          ref={rawRef}
+          label="JSON Patch"
+          value={patchJson}
+          onChange={(v) => {
+            setPatchJson(v);
+            setRawError(null);
+          }}
+          error={rawError}
+          placeholder='[{ "op": "replace", "path": "/operationalStatus", "value": { … } }]'
+          hint="Operasi: add, remove, replace, move, copy, test. Path diawali “/”, mis. /status, /operationalStatus, /name."
+        />
+        <SubmitBar method={method} endpoint={endpoint} loading={loading} />
+      </form>
+    );
+  }
 
   return (
     <div className="space-y-4">
-      {/* Mode toggle */}
-      <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1 w-fit">
-        {(["form", "raw"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setMode(m)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              mode === m
-                ? "bg-white text-slate-800 shadow-sm"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            {m === "form" ? "🧩 Form" : "{ } Raw JSON"}
-          </button>
-        ))}
-      </div>
+      <PayloadModeToggle value={mode} onChange={setMode} />
 
-      {/* ── Form mode ── */}
-      {mode === "form" && (
-        <form onSubmit={handleSubmit(onValidForm)} noValidate className="space-y-4">
-          {/* ID resource — hanya untuk PUT/PATCH */}
-          {needsId && (
-            <Section title="Identifikasi">
-              <Field label="ID Location" required error={errors.locationId?.message}>
-                <input
-                  {...register("locationId")}
-                  type="text"
-                  placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                  className={`${ic(!!errors.locationId)} font-mono`}
-                  autoComplete="off"
-                />
-              </Field>
-            </Section>
+      {mode === "form" ? (
+        <form onSubmit={handleSubmit(onValidForm, onInvalidForm)} noValidate className="@container/form space-y-5">
+          {method === "PUT" && (
+            <FormSection title="Identifikasi">
+              <FormField label="ID Location" required hint={UUID_HINT} error={errors.locationId?.message}>
+                {(a) => <Input {...a} {...ID_INPUT} {...register("locationId")} placeholder="UUID Location" className={MONO} />}
+              </FormField>
+            </FormSection>
           )}
 
-          {/* Identifier lokal */}
-          <Section title="Identifier Lokal">
-            <Field
-              label="Kode Lokasi"
-              required
-              hint="Kode lokasi dari sistem fasilitas"
-              error={errors.identifierValue?.message}
-            >
-              <div className="flex">
-                <span className="flex items-center px-2.5 bg-emerald-50 border border-r-0 border-emerald-200 rounded-l-xl text-[10px] text-emerald-600 font-mono whitespace-nowrap max-w-45 truncate">
-                  sys-ids.kemkes.go.id/location/…
-                </span>
-                <input
-                  {...register("identifierValue")}
-                  type="text"
-                  placeholder="SS-UKP-POLI-ROOM"
-                  className={`${ic(!!errors.identifierValue)} rounded-l-none border-l-0 font-mono`}
-                  autoComplete="off"
-                />
-              </div>
-            </Field>
-          </Section>
-
-          {/* Status, Mode, Tipe Fisik */}
-          <Section title="Status & Klasifikasi">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field label="Status" required error={errors.status?.message}>
-                <select {...register("status")} className={ic(!!errors.status)}>
-                  <option value="active">Active</option>
-                  <option value="suspended">Suspended</option>
-                  <option value="inactive">Inactive</option>
-                </select>
-              </Field>
-
-              <Field label="Mode" required error={errors.mode?.message}>
-                <select {...register("mode")} className={ic(!!errors.mode)}>
-                  <option value="instance">Instance — Lokasi nyata</option>
-                  <option value="kind">Kind — Template generik</option>
-                </select>
-              </Field>
-
-              <Field
-                label="Tipe Fisik"
-                required
-                hint="physical-type"
-                error={errors.physicalTypeCode?.message}
-              >
-                <select
-                  {...register("physicalTypeCode")}
-                  className={ic(!!errors.physicalTypeCode)}
-                >
-                  <option value="ro">ro — Room</option>
-                  <option value="wa">wa — Ward</option>
-                  <option value="bu">bu — Building</option>
-                  <option value="wi">wi — Wing</option>
-                  <option value="lvl">lvl — Level</option>
-                  <option value="co">co — Corridor</option>
-                  <option value="bd">bd — Bed</option>
-                  <option value="si">si — Site</option>
-                  <option value="ve">ve — Vehicle</option>
-                  <option value="ho">ho — House</option>
-                  <option value="ca">ca — Cabinet</option>
-                  <option value="rd">rd — Road</option>
-                  <option value="area">area — Area</option>
-                  <option value="jdn">jdn — Junction</option>
-                </select>
-              </Field>
-            </div>
-          </Section>
-
-          {/* Nama & Deskripsi */}
-          <Section title="Nama & Deskripsi">
-            <Field label="Nama Lokasi" required error={errors.name?.message}>
-              <input
-                {...register("name")}
-                type="text"
-                placeholder="PENYAKIT DALAM"
-                className={ic(!!errors.name)}
-              />
-            </Field>
-
-            <Field label="Deskripsi" hint="Opsional" error={errors.description?.message}>
-              <input
-                {...register("description")}
-                type="text"
-                placeholder="PENYAKIT DALAM"
-                className={ic(!!errors.description)}
-              />
-            </Field>
-          </Section>
-
-          {/* Telecom */}
-          <Section title="Kontak (Telecom)">
-            <p className="text-[11px] text-slate-400">
-              Semua opsional — kosongkan jika tidak ada.
-            </p>
-
-            <Field label="Nomor Telepon" hint="phone" error={errors.telecomPhone?.message}>
-              <div className="flex">
-                <RefPrefix label="phone" />
-                <input
-                  {...register("telecomPhone")}
-                  type="tel"
-                  placeholder="089698533212"
-                  className={`${ic(!!errors.telecomPhone)} rounded-l-none border-l-0`}
-                />
-              </div>
-            </Field>
-
-            <Field label="Email" hint="email" error={errors.telecomEmail?.message}>
-              <div className="flex">
-                <RefPrefix label="email" />
-                <input
-                  {...register("telecomEmail")}
-                  type="email"
-                  placeholder="int@gmail.com"
-                  className={`${ic(!!errors.telecomEmail)} rounded-l-none border-l-0`}
-                />
-              </div>
-            </Field>
-
-            <Field label="URL Website" hint="url" error={errors.telecomUrl?.message}>
-              <div className="flex">
-                <RefPrefix label="url" />
-                <input
-                  {...register("telecomUrl")}
-                  type="text"
-                  placeholder="dto.kemkes.go.id"
-                  className={`${ic(!!errors.telecomUrl)} rounded-l-none border-l-0`}
-                />
-              </div>
-            </Field>
-          </Section>
-
-          {/* Posisi GPS */}
-          <Section title="Koordinat GPS">
-            <p className="text-[11px] text-slate-400">
-              Opsional — kosongkan jika tidak ada data koordinat.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field label="Latitude" error={errors.latitude?.message}>
-                <input
-                  {...register("latitude", { valueAsNumber: true })}
-                  type="number"
-                  step="any"
-                  placeholder="-6.23115"
-                  className={ic(!!errors.latitude)}
-                />
-              </Field>
-
-              <Field label="Longitude" error={errors.longitude?.message}>
-                <input
-                  {...register("longitude", { valueAsNumber: true })}
-                  type="number"
-                  step="any"
-                  placeholder="106.83239"
-                  className={ic(!!errors.longitude)}
-                />
-              </Field>
-
-              <Field label="Altitude" hint="default 0" error={errors.altitude?.message}>
-                <input
-                  {...register("altitude", { valueAsNumber: true })}
-                  type="number"
-                  step="any"
-                  placeholder="0"
-                  className={ic(!!errors.altitude)}
-                />
-              </Field>
-            </div>
-          </Section>
-
-          {/* Managing Organization */}
-          <Section title="Managing Organization">
-            <Field
-              label="Organization ID (Org Poli)"
-              required
-              hint="Organisasi yang mengelola lokasi ini"
-              error={errors.managingOrganizationId?.message}
-            >
-              <div className="flex gap-2">
-                <div className="flex flex-1">
-                  <RefPrefix label="Organization/" />
-                  <input
-                    {...register("managingOrganizationId")}
-                    type="text"
-                    placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                    className={`${ic(!!errors.managingOrganizationId)} rounded-l-none border-l-0 font-mono`}
-                    autoComplete="off"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setValue("managingOrganizationId", crypto.randomUUID(), { shouldValidate: true })}
-                  className="shrink-0 px-3 py-2.5 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl border border-slate-200 transition-colors whitespace-nowrap"
-                >
-                  ↻ Generate
-                </button>
-              </div>
-            </Field>
-          </Section>
-
-          <SubmitButton method={method} loading={loading} />
-        </form>
-      )}
-
-      {/* ── Raw JSON mode ── */}
-      {mode === "raw" && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium">Raw JSON Payload</span>
-            <button
-              type="button"
-              onClick={syncRaw}
-              className="text-[11px] text-teal-600 hover:text-teal-800 font-medium transition-colors"
-            >
-              ↩ Sync dari form
-            </button>
-          </div>
-
-          <form onSubmit={handleRawSubmit} className="space-y-2">
-            <textarea
-              value={rawJson}
-              onChange={(e) => {
-                setRawJson(e.target.value);
-                setRawError(null);
-              }}
-              rows={22}
-              placeholder='{"resourceType": "Location", ...}'
-              className={`w-full bg-slate-50 border rounded-xl px-4 py-3 text-xs font-mono text-slate-700 leading-relaxed resize-none focus:outline-none focus:ring-2 transition-all ${
-                rawError
-                  ? "border-red-300 focus:ring-red-300/40 focus:border-red-400"
-                  : "border-slate-200 focus:ring-teal-400/40 focus:border-teal-400"
-              }`}
-              spellCheck={false}
-              aria-label="Raw JSON payload Location"
-            />
-
-            {rawError && (
-              <p className="flex items-center gap-1 text-[11px] text-red-600" role="alert">
-                <ErrorIcon />
-                {rawError}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className={`flex items-center justify-center gap-2 w-full py-3 rounded-xl text-sm font-semibold transition-all ${
-                loading
-                  ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-                  : (SUBMIT_COLOR[method] ?? "bg-slate-600 text-white hover:bg-slate-700")
-              }`}
-            >
-              {loading ? (
-                <>
-                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Mengirim...
-                </>
-              ) : (
-                <>
-                  <span className="font-mono font-bold text-xs">{method}</span>
-                  /Location
-                </>
+          <FormSection
+            title="Lokasi"
+            description="SIMGOS: instalasi = Area, poli & kamar rawat inap = Ruang, tempat tidur = Tempat tidur."
+          >
+            <Controller
+              control={control}
+              name="physicalType"
+              render={({ field }) => (
+                <FormField label="Tipe fisik" required hint={physicalTypeMeta(field.value)?.hint} error={errors.physicalType?.message}>
+                  {(a) => (
+                    <ChoiceField
+                      {...a}
+                      ref={field.ref}
+                      variant="pills"
+                      options={PHYSICAL_CHOICES}
+                      value={field.value}
+                      onChange={applyPhysical}
+                      onBlur={field.onBlur}
+                    />
+                  )}
+                </FormField>
               )}
-            </button>
-          </form>
-        </div>
+            />
+            <div className="grid gap-3 @md/form:grid-cols-[minmax(0,1fr)_minmax(0,14rem)]">
+              <FormField label="Nama lokasi" required hint="name" error={errors.name?.message}>
+                {(a) => (
+                  <Input
+                    {...a}
+                    {...register("name")}
+                    autoComplete="off"
+                    placeholder={isBed ? "mis. VIP 1, KAMAR VIP, PERAWATAN UMUM VIP" : "mis. PERAWATAN UMUM VIP"}
+                  />
+                )}
+              </FormField>
+              <FormField label="Kode lokasi" required hint={`identifier · ${identifierSystem().replace("http://sys-ids.kemkes.go.id/", "")}`} error={errors.identifierValue?.message}>
+                {(a) => <RefInput {...a} prefix="location/…/" {...register("identifierValue")} placeholder={isBed ? "1-1" : "101020204"} />}
+              </FormField>
+            </div>
+            <FormField label="Deskripsi" hint="Opsional" error={errors.description?.message}>
+              {(a) => <Textarea {...a} {...register("description")} rows={1} placeholder="Keterangan lokasi" className="min-h-9" />}
+            </FormField>
+          </FormSection>
+
+          <FormSection
+            title="Status"
+            description={
+              isBed
+                ? "Hunian dikirim sebagai operationalStatus — SIMGOS: Kosong → Unoccupied, Terisi/Reservasi → Occupied."
+                : "SIMGOS: status mengikuti master ruangan / kamar (aktif atau nonaktif)."
+            }
+          >
+            <div className="grid gap-3 @3xl/form:grid-cols-2">
+              <Controller
+                control={control}
+                name="status"
+                render={({ field }) => (
+                  <FormField label="Status" required hint={statusMeta(field.value)?.hint} error={errors.status?.message}>
+                    {(a) => (
+                      <ChoiceField
+                        {...a}
+                        ref={field.ref}
+                        variant="pills"
+                        options={STATUS_CHOICES}
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                      />
+                    )}
+                  </FormField>
+                )}
+              />
+              <Controller
+                control={control}
+                name="mode"
+                render={({ field }) => (
+                  <FormField label="Mode" required hint={modeMeta(field.value)?.hint} error={errors.mode?.message}>
+                    {(a) => (
+                      <ChoiceField
+                        {...a}
+                        ref={field.ref}
+                        variant="pills"
+                        options={MODE_CHOICES}
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                      />
+                    )}
+                  </FormField>
+                )}
+              />
+            </div>
+            {isBed && (
+              <Controller
+                control={control}
+                name="operationalStatus"
+                render={({ field }) => (
+                  <FormField
+                    label="Hunian"
+                    hint={operationalMeta(field.value)?.hint ?? "operationalStatus"}
+                    error={errors.operationalStatus?.message}
+                  >
+                    {(a) => (
+                      <ChoiceField
+                        {...a}
+                        ref={field.ref}
+                        variant="pills"
+                        options={OPERATIONAL_CHOICES}
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                      />
+                    )}
+                  </FormField>
+                )}
+              />
+            )}
+            {hasClass && (
+              <Controller
+                control={control}
+                name="serviceClass"
+                render={({ field }) => (
+                  <FormField
+                    label="Kelas layanan"
+                    hint={
+                      field.value
+                        ? `LocationServiceClass · ${serviceClassMeta(field.value)?.display}`
+                        : "Kamar rawat inap SIMGOS selalu berkelas — tanpa kelas, SIMGOS menahan kirimnya"
+                    }
+                    error={errors.serviceClass?.message}
+                  >
+                    {(a) => (
+                      <ChoiceField
+                        {...a}
+                        ref={field.ref}
+                        variant="pills"
+                        options={CLASS_CHOICES}
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                      />
+                    )}
+                  </FormField>
+                )}
+              />
+            )}
+          </FormSection>
+
+          <FormSection
+            title="Induk & pengelola"
+            description="Kamar menginduk ke ruangan, tempat tidur ke kamar — induk harus sudah terkirim. Pengelola = Organization unit ruangan."
+          >
+            <div className="grid gap-3 @md/form:grid-cols-2">
+              <FormField
+                label="Lokasi induk"
+                hint={hasClass ? "partOf — wajib untuk kamar & tempat tidur" : "partOf — opsional untuk area"}
+                error={errors.partOfId?.message}
+              >
+                {(a) => <RefInput {...a} prefix="Location/" {...register("partOfId", { onChange: () => revalidate("partOfId") })} placeholder="UUID Location induk" />}
+              </FormField>
+              <FormField label="Nama induk" hint="Opsional — partOf.display" error={errors.partOfDisplay?.message}>
+                {(a) => <Input {...a} {...register("partOfDisplay")} autoComplete="off" placeholder="mis. KAMAR VIP, PERAWATAN UMUM VIP" />}
+              </FormField>
+              <FormField label="Organisasi pengelola" required hint="managingOrganization" error={errors.managingOrganizationId?.message}>
+                {(a) => <RefInput {...a} prefix="Organization/" {...register("managingOrganizationId")} placeholder="UUID Organization" />}
+              </FormField>
+            </div>
+          </FormSection>
+
+          <FormSection title="Kontak & koordinat" description="Semua opsional — SIMGOS tidak mengirim kontak maupun koordinat lokasi.">
+            <div className="grid gap-3 @md/form:grid-cols-3">
+              <FormField label="Telepon" hint="phone" error={errors.telecomPhone?.message}>
+                {(a) => <Input {...a} {...register("telecomPhone")} type="tel" inputMode="tel" autoComplete="off" placeholder="0434…" />}
+              </FormField>
+              <FormField label="Email" hint="email" error={errors.telecomEmail?.message}>
+                {(a) => <Input {...a} {...ID_INPUT} {...register("telecomEmail")} type="email" placeholder="ruang@rsud.go.id" />}
+              </FormField>
+              <FormField label="Situs web" hint="url" error={errors.telecomUrl?.message}>
+                {(a) => <Input {...a} {...ID_INPUT} {...register("telecomUrl")} type="url" inputMode="url" placeholder="https://…" />}
+              </FormField>
+            </div>
+            <fieldset className="space-y-1.5">
+              <legend className="text-xs font-medium">
+                Koordinat <span className="font-normal text-muted-foreground">— derajat desimal, pakai titik; isi latitude & longitude bersamaan</span>
+              </legend>
+              <div className="grid gap-3 @md/form:grid-cols-3">
+                <FormField label="Latitude" hint="-90 s.d. 90" error={errors.latitude?.message}>
+                  {(a) => (
+                    <Input {...a} {...DECIMAL} {...register("latitude", { onChange: () => revalidate("latitude", "longitude") })} placeholder="0.7234" className={MONO} />
+                  )}
+                </FormField>
+                <FormField label="Longitude" hint="-180 s.d. 180" error={errors.longitude?.message}>
+                  {(a) => (
+                    <Input {...a} {...DECIMAL} {...register("longitude", { onChange: () => revalidate("latitude", "longitude") })} placeholder="124.5120" className={MONO} />
+                  )}
+                </FormField>
+                <FormField label="Altitude" hint="Meter, opsional" error={errors.altitude?.message}>
+                  {(a) => <Input {...a} {...DECIMAL} {...register("altitude")} placeholder="0" className={MONO} />}
+                </FormField>
+              </div>
+            </fieldset>
+          </FormSection>
+
+          <LocationDigest digest={formDigest} />
+
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {submitCount > 0 && errorCount > 0 ? (
+              <span className="text-destructive">{errorCount} isian perlu diperbaiki</span>
+            ) : (
+              <>
+                Kolom bertanda <span className="text-destructive">*</span> wajib diisi
+              </>
+            )}
+          </SubmitBar>
+        </form>
+      ) : (
+        <form
+          noValidate
+          className="@container/form space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleRawSubmit();
+          }}
+        >
+          {needsId && idField}
+          <LocationDigest digest={rawDigest.digest} problem={rawDigest.problem} />
+          <RawJsonEditor
+            ref={rawRef}
+            value={rawJson}
+            onChange={(v) => {
+              setRawJson(v);
+              setRawError(null);
+            }}
+            error={rawError}
+            placeholder='{ "resourceType": "Location", … }'
+            onSyncFromForm={syncRaw}
+          />
+          <SubmitBar method={method} endpoint={endpoint} loading={loading}>
+            {rawDigest.digest && rawDigest.digest.warnings.length > 0 && (
+              <span className="text-warning">{rawDigest.digest.warnings.length} peringatan — lihat ringkasan di atas</span>
+            )}
+          </SubmitBar>
+        </form>
       )}
     </div>
   );
@@ -730,20 +818,17 @@ function MutationForm({
 // Komponen utama
 // ─────────────────────────────────────────────
 
-export default function LocationForm({
-  method,
-  loading,
-  onSubmit,
-}: LocationFormProps) {
+export default function LocationForm({ method, onSubmit, loading, autofillRaw }: ResourceFormProps<LocationPayload>) {
   if (method === "GET") {
     return <GetForm loading={loading} onSubmit={(params) => onSubmit(params)} />;
   }
-
   return (
     <MutationForm
       method={method}
       loading={loading}
-      onSubmit={(params) => onSubmit(params)}
+      // JSON Patch (array) dikirim apa adanya sebagai body PATCH.
+      onSubmit={(params) => onSubmit(params as { payload: LocationPayload; resourceId?: string })}
+      autofillRaw={autofillRaw}
     />
   );
 }

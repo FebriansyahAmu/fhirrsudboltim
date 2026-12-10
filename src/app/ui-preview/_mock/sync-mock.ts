@@ -32,7 +32,8 @@ type MockColumns = { label: string; type: string }[];
 
 export interface MockResourceConfig {
   resourceType: string;
-  keyLabel: string;
+  /** Label kunci — sama untuk semua modul, atau per modul. */
+  keyLabel: string | ((module: string) => string);
   /** Kolom pencarian (seperti `searchCol` registry); default key baris. */
   search?: { label: string; by: "key" | "nopen" };
   /** Kolom tabel — sama untuk semua modul, atau per modul. */
@@ -58,8 +59,8 @@ export interface MockResourceConfig {
   getQuery: string;
   /** Galat validasi Satu Sehat tiruan untuk kiriman yang gagal. */
   failure: { text: string; expression: string };
-  /** Resource prasyarat (label "Menunggu …"); bawaan "Encounter"; `null` = tanpa prasyarat. */
-  dependsOnLabel?: string | null;
+  /** Resource prasyarat (label "Menunggu …"); bawaan "Encounter"; `null` = tanpa prasyarat; bisa per modul. */
+  dependsOnLabel?: string | null | ((module: string) => string | null);
   /** Awalan tautan Rincian per baris (`${detailBase}/${key}`), seperti registry. */
   detailBase?: string;
   /** Catatan awal: [modul, indeks baris, tanda, isi]. */
@@ -133,11 +134,16 @@ function count(rows: MockRow[]): SummaryCounts {
 /** Buat fungsi pemasang fetch tiruan untuk satu resource. */
 export function createSyncMock(cfg: MockResourceConfig): () => void {
   const DB: Record<string, { rows: MockRow[]; notes: Record<string, RowNote> }> = {};
+  const depOf = (mod: string): string | null => {
+    const d = typeof cfg.dependsOnLabel === "function" ? cfg.dependsOnLabel(mod) : cfg.dependsOnLabel;
+    return d === null ? null : (d ?? "Encounter");
+  };
+  const keyLabelOf = (mod: string) => (typeof cfg.keyLabel === "function" ? cfg.keyLabel(mod) : cfg.keyLabel);
   for (const [mod, m] of Object.entries(cfg.modules)) {
     const keyOf = cfg.keyOf;
     const rows = buildRows(m, keyOf ? (n, i) => keyOf(n, i, mod) : undefined);
     // Tanpa prasyarat (mis. Medication) → tidak ada baris "Menunggu …".
-    if (cfg.dependsOnLabel === null) for (const r of rows) if (r.state === "waiting") r.state = "pending";
+    if (depOf(mod) === null) for (const r of rows) if (r.state === "waiting") r.state = "pending";
     cfg.prepareRows?.(rows, mod);
     DB[mod] = { rows, notes: {} };
   }
@@ -186,7 +192,7 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       ready: r.state === "ready",
       attempted: r.state === "attempted",
       waitingRef: r.state === "waiting",
-      waitingFor: r.state === "waiting" ? [cfg.dependsOnLabel ?? "Encounter"] : undefined,
+      waitingFor: r.state === "waiting" ? [depOf(mod) ?? "Encounter"] : undefined,
       satuSehatId: r.id,
       cells: columnsOf(mod).map((c, i) => ({ label: c.label, value: values[i] ?? null, type: c.type })) as SyncRow["cells"],
       ...cfg.rowExtra?.(r, mod),
@@ -233,8 +239,8 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
     return {
       module: mod,
       resourceType: cfg.resourceType,
-      keyLabel: cfg.keyLabel,
-      searchLabel: cfg.search?.label ?? cfg.keyLabel,
+      keyLabel: keyLabelOf(mod),
+      searchLabel: cfg.search?.label ?? keyLabelOf(mod),
       columns: columnsOf(mod),
       summary,
       filter,
@@ -242,8 +248,8 @@ export function createSyncMock(cfg: MockResourceConfig): () => void {
       totalRows: shown.length,
       totalPages: Math.max(1, Math.ceil(shown.length / PAGE)),
       rows: shown.slice((page - 1) * PAGE, page * PAGE).map((r) => toRow(r, mod)),
-      dependsOnLabel: cfg.dependsOnLabel === null ? null : (cfg.dependsOnLabel ?? "Encounter"),
-      dependsOnLabels: cfg.dependsOnLabel === null ? [] : [cfg.dependsOnLabel ?? "Encounter"],
+      dependsOnLabel: depOf(mod),
+      dependsOnLabels: depOf(mod) === null ? [] : [depOf(mod) as string],
       detailBase: cfg.detailBase ?? null,
       notes: db.notes,
       noteCounts: {

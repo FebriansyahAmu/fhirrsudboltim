@@ -184,6 +184,17 @@ export interface IhsModuleSpec {
   };
 }
 
+/** Label tipe fisik Location (location-physical-type) untuk sel tabel. */
+const LOCATION_PHYSICAL_LABEL: Record<string, string> = {
+  si: "Area",
+  bu: "Gedung",
+  wi: "Sayap",
+  lvl: "Lantai",
+  wa: "Bangsal",
+  ro: "Ruang",
+  bd: "Tempat tidur",
+};
+
 export const IHS_MODULES: Record<string, IhsModuleSpec> = {
   patient: {
     module: "patient",
@@ -1446,20 +1457,98 @@ export const IHS_MODULES: Record<string, IhsModuleSpec> = {
     readyFlag: "send",
     orderCol: "sendDate",
     columns: [
-      { col: "refId", label: "Kode", type: "code" },
-      { col: "name", label: "Nama Lokasi", type: "text" },
+      { col: "name", label: "Nama", type: "text" },
       {
+        // Trigger: kode ruangan 9 digit = ruang (ro), selain itu area/instalasi (si).
         col: "physicalType",
         label: "Tipe",
         type: "text",
-        jsonPath: "$.coding[0].display",
+        jsonPath: "$.coding[0].code",
+        valueMap: LOCATION_PHYSICAL_LABEL,
       },
+      // Trigger: 1 = aktif, 3 = nonaktif (master ruangan); 0 = baris lama sebelum
+      // trigger (dikirim sebagai aktif — lihat location-payload.ts).
+      { col: "status", label: "Status", type: "text", valueMap: { "0": "Aktif", "1": "Aktif", "2": "Ditangguhkan", "3": "Nonaktif" } },
       { col: "sendDate", label: "Diperbarui", type: "date" },
     ],
     // `status` tinyint & `mode` kosong di-perbaiki di route; `flag`/`alias` bukan
     // field FHIR yang valid dari staging → jangan ikut ke payload.
     payloadExclude: ["flag", "alias"],
     // Filter tanggal via kolom timestamp `sendDate`.
+    dateKey: { kind: "timestamp", col: "sendDate" },
+  },
+
+  // ── Location · Kamar (master.ruang_kamar → `location_ruang_kamar`) ──
+  // Dibuat event SIMGOS `ruangKamarToLocation` (sinkronisasi#19); trigger
+  // membangun identifier `<id>-<ruangan>`, nama "KAMAR, RUANGAN", kelas layanan
+  // (extension LocationServiceClass dari kelas kamar), managingOrganization dan
+  // partOf = Location ruangan (null bila ruangan belum terkirim → send=0).
+  // `status` = master.ruang_kamar.STATUS (1 aktif / 0 nonaktif). id ditulis balik
+  // id-only by refId (handleClinicalPostResult); trigger after_update lalu
+  // menandai tempat tidur kamar itu siap kirim.
+  "location-room": {
+    module: "location-room",
+    resourceType: "Location",
+    table: "location_ruang_kamar",
+    keyCol: "refId",
+    keyLabel: "ID Kamar",
+    searchCol: "refId",
+    searchLabel: "ID Kamar",
+    readyFlag: "send",
+    orderCol: "sendDate",
+    columns: [
+      { col: "name", label: "Nama", type: "text" },
+      {
+        col: "extension",
+        label: "Kelas",
+        type: "text",
+        jsonPath: "$[0].valueCodeableConcept.coding[0].display",
+      },
+      { col: "status", label: "Status", type: "text", valueMap: { "0": "Nonaktif", "1": "Aktif" } },
+      { col: "sendDate", label: "Diperbarui", type: "date" },
+    ],
+    payloadExclude: ["alias", "ruangan"],
+    dependsOn: { refCol: "partOf", refPath: "$.reference", label: "Ruangan" },
+    dateKey: { kind: "timestamp", col: "sendDate" },
+  },
+
+  // ── Location · Tempat tidur (master.ruang_kamar_tidur → `location_tempat_tidur`) ──
+  // Dibuat event SIMGOS `ruangKamarTidurToLocation` (sinkronisasi#23, tiap
+  // perubahan tempat tidur → send=1). Trigger: identifier `<id>-<kamar>`, nama
+  // "BED, KAMAR, RUANGAN", kelas & organisasi dari kamar, partOf = Location kamar.
+  // `status` = master.ruang_kamar_tidur.STATUS (referensi JENIS=20): 0 tidak
+  // aktif · 1 kosong · 2 reservasi · 3 terisi → status + operationalStatus FHIR
+  // (location-payload.ts). Siap = send=1 DAN aktif (tempat tidur nonaktif tidak
+  // dikirim).
+  "location-bed": {
+    module: "location-bed",
+    resourceType: "Location",
+    table: "location_tempat_tidur",
+    keyCol: "refId",
+    keyLabel: "ID Tempat tidur",
+    searchCol: "refId",
+    searchLabel: "ID Tempat tidur",
+    readyFlag: "send",
+    readyExpr: "`send` = 1 AND `status` <> 0",
+    orderCol: "sendDate",
+    columns: [
+      { col: "name", label: "Nama", type: "text" },
+      {
+        col: "extension",
+        label: "Kelas",
+        type: "text",
+        jsonPath: "$[0].valueCodeableConcept.coding[0].display",
+      },
+      {
+        col: "status",
+        label: "Hunian",
+        type: "text",
+        valueMap: { "0": "Nonaktif", "1": "Kosong", "2": "Reservasi", "3": "Terisi" },
+      },
+      { col: "sendDate", label: "Diperbarui", type: "date" },
+    ],
+    payloadExclude: ["alias", "ruang_kamar"],
+    dependsOn: { refCol: "partOf", refPath: "$.reference", label: "Kamar" },
     dateKey: { kind: "timestamp", col: "sendDate" },
   },
 

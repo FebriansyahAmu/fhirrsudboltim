@@ -838,6 +838,12 @@ export interface LocationPayload {
   position?: LocationPosition;
   /** Organisasi yang mengelola lokasi (Org_Poli) */
   managingOrganization?: FhirReference;
+  /** Lokasi induk (kamar → ruangan, tempat tidur → kamar) */
+  partOf?: FhirReference;
+  /** Hunian tempat tidur (v2-0116: U/O/C/H/I/K) */
+  operationalStatus?: FhirCoding;
+  /** Kelas layanan Satu Sehat (LocationServiceClass) */
+  extension?: { url: string; valueCodeableConcept: { coding: FhirCoding[] } }[];
 }
 
 // ─────────────────────────────────────────────

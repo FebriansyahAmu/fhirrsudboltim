@@ -370,12 +370,14 @@ export async function getModuleSyncSummary(
   const ready = readyCond(spec);
   const readySql = ready ? `SUM(id IS NULL AND ${ready})` : "0";
   // Menunggu bila belum terkirim DAN salah satu referensi dependensi belum ada.
+  // `reference: null` di JSON (mis. Location partOf saat induk belum terkirim)
+  // terbaca string "null" setelah UNQUOTE — dihitung kosong, sama seperti di baris.
   const deps = depsOf(spec);
   const menungguSql = deps.length
     ? `SUM(id IS NULL AND (${deps
         .map(
           (d) =>
-            `\`${ident(d.refCol)}\` IS NULL OR JSON_EXTRACT(\`${ident(d.refCol)}\`, '${identPath(d.refPath)}') IS NULL`,
+            `COALESCE(JSON_UNQUOTE(JSON_EXTRACT(\`${ident(d.refCol)}\`, '${identPath(d.refPath)}')), '') IN ('', 'null')`,
         )
         .join(" OR ")}))`
     : "0";
@@ -570,7 +572,11 @@ async function finalizeRows(
     const waitingFor =
       r._id == null
         ? deps
-            .filter((_, i) => r[`_depref${i}`] == null || r[`_depref${i}`] === "")
+            .filter((_, i) => {
+              const ref = r[`_depref${i}`];
+              // JSON null → UNQUOTE menjadi string "null".
+              return ref == null || ref === "" || ref === "null";
+            })
             .map((d) => d.label)
         : [];
 

@@ -384,6 +384,7 @@ export function SyncPanel({
         scope={scope}
         words={words}
         resolve={rv}
+        dependsOn={dependsOn}
         onConfirm={run}
         onCancel={() => setConfirm(null)}
         onCloseAutoFocus={(e) => {
