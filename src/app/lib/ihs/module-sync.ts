@@ -15,6 +15,7 @@ import {
 } from "./encounter-subject";
 import { resolveEncounterRefsByNopen } from "./encounter-ref";
 import { resolveLabRebuildByRefIds } from "./lab-loinc";
+import { ORGANIZATION_LEVELS, parentUnitCode } from "./organization-payload";
 import type { DependsRef, IhsModuleSpec, SyncCellType } from "./registry";
 
 /** Normalisasi dependsOn (satu objek atau array) → array. */
@@ -619,6 +620,8 @@ async function finalizeRows(
   await enrichMasterName(spec, rows);
   // Practitioner: Profesi (+ nama pegawai untuk baris belum ber-ID) dari master.
   await enrichPractitionerStaff(spec, rows);
+  // Organization: Jenjang (panjang kode), Induk (nama unit induk), Status live.
+  await enrichOrganizationRows(spec, rows);
   // Encounter: subject bisa BASI — isi nama & lepas status "menunggu Patient"
   // bila pasiennya kini sudah punya IHS id.
   await enrichEncounterSubject(spec, rows);
@@ -970,6 +973,45 @@ async function enrichPractitionerStaff(spec: IhsModuleSpec, rows: SyncRow[]): Pr
     }
     if (nameIdx >= 0 && !r.sent && !r.cells[nameIdx].value && s.nama != null && s.nama !== "") {
       r.cells[nameIdx] = { ...r.cells[nameIdx], value: String(s.nama) };
+    }
+  }
+}
+
+/**
+ * Organization: isi kolom virtual "Jenjang" (dari panjang kode unit) & "Induk"
+ * (nama unit induk = kode tanpa 2 digit terakhir), lalu timpa "Status" dengan
+ * master.ruangan.STATUS live — staging `active` hanya disalin trigger saat baris
+ * di-update sehingga bisa basi. Unit terkirim yang statusnya berbeda ditandai
+ * "· beda" (perlu PUT). Satu kueri batch, read-only.
+ */
+async function enrichOrganizationRows(spec: IhsModuleSpec, rows: SyncRow[]): Promise<void> {
+  if (spec.module !== "organization" || rows.length === 0) return;
+  const levelIdx = spec.columns.findIndex((c) => c.virtual && c.label === "Jenjang");
+  const parentIdx = spec.columns.findIndex((c) => c.virtual && c.label === "Induk");
+  const statusIdx = spec.columns.findIndex((c) => c.col === "active");
+  const keys = rows.map((r) => r.key).filter((k) => /^\d{1,10}$/.test(k));
+  const parents = [...new Set(keys.map(parentUnitCode).filter((p): p is string => !!p))];
+  const lookup = [...new Set([...keys, ...parents])];
+  if (lookup.length === 0) return;
+
+  const master = await simgosQuery<{ ID: string; DESKRIPSI: unknown; STATUS: unknown }>(
+    `SELECT ID, DESKRIPSI, STATUS FROM \`master\`.ruangan WHERE ID IN (${lookup.map(() => "?").join(", ")})`,
+    lookup,
+  );
+  const byId = new Map(master.map((m) => [String(m.ID), m]));
+  for (const r of rows) {
+    const level = ORGANIZATION_LEVELS[r.key.length];
+    if (levelIdx >= 0 && level) r.cells[levelIdx] = { ...r.cells[levelIdx], value: level };
+    const p = parentUnitCode(r.key);
+    const pm = p ? byId.get(p) : undefined;
+    if (parentIdx >= 0 && pm?.DESKRIPSI != null) {
+      r.cells[parentIdx] = { ...r.cells[parentIdx], value: String(pm.DESKRIPSI).trim() };
+    }
+    const m = byId.get(r.key);
+    if (statusIdx >= 0 && m && m.STATUS != null) {
+      const live = toNum(m.STATUS) === 1 ? "Aktif" : "Nonaktif";
+      const drift = r.sent && r.cells[statusIdx].value !== live;
+      r.cells[statusIdx] = { ...r.cells[statusIdx], value: drift ? `${live} · beda` : live };
     }
   }
 }

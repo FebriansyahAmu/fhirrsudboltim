@@ -34,6 +34,7 @@ import {
   maybeEnsureSpecimenForServiceRequest,
 } from "@/app/lib/dal/servicerequest-writeback";
 import { maybeMarkObservationSent } from "@/app/lib/dal/observation-writeback";
+import { maybeMarkOrganizationSent } from "@/app/lib/dal/organization-writeback";
 import { maybeBuildEpisodeOfCareForCondition } from "@/app/lib/dal/episode-of-care-writeback";
 import {
   maybeMarkMedicationSent,
@@ -295,6 +296,16 @@ export async function POST(
   // dikirim ke Satu Sehat (bukan lagi 11477-7). No-op utk non-LAB. Tak memutus
   // response (fungsi sudah menangani error sendiri).
   await maybeLabObservationWriteBack({
+    searchParams: request.nextUrl.searchParams,
+    resource,
+    status: result.status,
+  });
+
+  // Organization: sukses (2xx) → setel `organization.send = 0` (id sudah ditulis
+  // handleClinicalPostResult di atas), seperti pengirim SIMGOS. Transisi send
+  // 1→0 memicu trigger `organization_after_update` membuat baris Location
+  // ruangan unit ini. Fungsi menangani error sendiri.
+  await maybeMarkOrganizationSent({
     searchParams: request.nextUrl.searchParams,
     resource,
     status: result.status,

@@ -29,6 +29,8 @@
 //     SIMGOS pegawai + log cari + catatan baris); tanpa aksi tulis.
 //   • module=location | location-room | location-bed + action=check → BACA
 //     saja (checkLocation: tiga jenjang + sinkron SIMGOS + log kirim).
+//   • module=organization + action=check → BACA saja (checkOrganization:
+//     jenjang unit, status basi vs master, sinkron SIMGOS + log kirim).
 
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/app/lib/session";
@@ -65,6 +67,7 @@ import { checkDiagnosticReport } from "@/app/lib/dal/diagnostic-report-check";
 import { checkPatient } from "@/app/lib/dal/patient-check";
 import { checkPractitioner } from "@/app/lib/dal/practitioner-check";
 import { checkLocation } from "@/app/lib/dal/location-check";
+import { checkOrganization } from "@/app/lib/dal/organization-check";
 import { isLocationModule } from "@/app/lib/ihs/location-payload";
 import {
   checkEpisodeOfCare,
@@ -316,6 +319,25 @@ export async function POST(
       return NextResponse.json(await checkLocation());
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Gagal memeriksa Location";
+      return NextResponse.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  if (module === "organization") {
+    let action: string | undefined;
+    try {
+      const body = (await request.json()) as { action?: unknown };
+      if (typeof body?.action === "string") action = body.action;
+    } catch {
+      // tanpa body → ditolak di bawah.
+    }
+    if (action !== "check") {
+      return NextResponse.json({ error: "Aksi tidak didukung untuk Organization" }, { status: 400 });
+    }
+    try {
+      return NextResponse.json(await checkOrganization());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Gagal memeriksa Organization";
       return NextResponse.json({ error: msg }, { status: 502 });
     }
   }
